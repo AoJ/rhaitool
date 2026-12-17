@@ -18,18 +18,8 @@ to write without mistakes, and nothing can enforce how it is written:
 - **One script runs as many processes.** Resource limits, SELinux rules and tracing are hard to
   attach to it as one thing.
 
-The case that started this was a script in its second generation. It had been rewritten twice,
-reviewed many times and covered by tests, and its header stated its guarantees correctly. Its code
-broke them in three places, all with the same mistake: it treated "could not find out" as "is not
-there". A probe that timed out reported a device as blank, and the next command formatted it. No
-test that feeds chosen output can reach that, and shellcheck does not see it.
-
-Running bash in another interpreter was tried first, so that the same scripts could run under a
-test harness. One interpreter was wrong without saying so. The other could find a swallowed error
-but not prevent one from being written. What remains is to stop using a language whose mistakes
-cannot be prevented. That language is replaced, and the script's job stays the same. The
-measurements and the path to this point are in
-[AoJ/niximilate#20](https://github.com/AoJ/niximilate/issues/20).
+Bash scripts are all about trust, it is impossible to prove that a script works and has been tested
+for all possible scenarios, the code often simply assumes that the commands have executed correctly.
 
 ## In place of bash
 
@@ -52,10 +42,7 @@ measurements and the path to this point are in
 | a test that feeds chosen output | every call is run with every failure it can meet |
 | a timeout tested with `sleep` | the clock is virtual |
 | thousands of forks per test run | an in-memory backend; hundreds of runs in seconds |
-| a branch for 22:00 never run by tests at noon | every condition must be reached, and changed, by some test world |
-
-Bash stays where this runtime cannot be: kexec, init stages, installation from an ISO.
-Elsewhere, scripts move over one at a time.
+| a conditional branch can never run by tests | every condition must be reached, and changed, by some test world |
 
 ## Principles
 
