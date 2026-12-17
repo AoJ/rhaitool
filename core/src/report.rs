@@ -26,6 +26,12 @@ pub fn witness(script: &str, report: &Report) -> String {
     let _ = writeln!(out, "| faults injected | {faulted} |");
     let _ = writeln!(out, "| violations | {} |", violations.len());
     let _ = writeln!(out, "| script nodes executed | {executed} of {} |", report.nodes);
+    let killed = report.mutants.iter().filter(|mutant| mutant.killed_by.is_some()).count();
+    let _ = writeln!(
+        out,
+        "| conditions changed and told apart | {killed} of {} |",
+        report.mutants.len()
+    );
 
     let _ = writeln!(out, "\n## What the script calls\n");
     let _ = writeln!(out, "| connector | function | at line |\n|---|---|---|");
@@ -37,6 +43,21 @@ pub fn witness(script: &str, report: &Report) -> String {
 
     for world in &report.worlds {
         world_section(&mut out, world);
+    }
+
+    if !report.mutants.is_empty() {
+        let _ = writeln!(out, "\n## Conditions changed\n");
+        let _ =
+            writeln!(out, "| line:column | source | change | told apart by |\n|---|---|---|---|");
+        for mutant in &report.mutants {
+            let to = if mutant.to.is_empty() { "nothing" } else { mutant.to };
+            let by = mutant.killed_by.as_deref().unwrap_or(BROKEN);
+            let _ = writeln!(
+                out,
+                "| {}:{} | `{}` | `{}` → `{to}` | {by} |",
+                mutant.site.line, mutant.site.column, mutant.line, mutant.from
+            );
+        }
     }
 
     if !report.uncovered.is_empty() {
@@ -67,7 +88,11 @@ pub fn witness(script: &str, report: &Report) -> String {
          Faults: the call does not run and the answer is permission denied, empty output, \
          garbled output, a timeout, an unexpected exit status, a failure, or the script being \
          interrupted; or the call takes effect and then fails or times out; or it takes part of \
-         its effect and fails, where the program's model has a partial effect."
+         its effect and fails, where the program's model has a partial effect.\n\n\
+         Conditions changed: each comparison, `&&`, `||`, `!` and boolean constant of the script \
+         is changed in turn, and the changed script is run without faults in every world. The \
+         world named is the first in which it called, printed, failed or left something \
+         differently. `{BROKEN}`: no world did, so nothing tests that condition."
     );
     out
 }
