@@ -1,14 +1,16 @@
 {
   "files": {
     "/etc/storage.json": {
+      "parent": "tank/volume",
       "volumes": [
-        { "dataset": "tank/volume/photos", "mountpoint": "/srv/photos", "quota": "200G" },
-        { "dataset": "tank/volume/scratch", "mountpoint": "/srv/scratch", "quota": null }
+        { "name": "photos", "mountpoint": "/srv/photos", "quota": "200G" },
+        { "name": "scratch", "mountpoint": "/srv/scratch", "quota": null }
       ]
     }
   },
   "zfs": {
     "tank": {},
-    "tank/volume/scratch": { "mountpoint": "/old/scratch" }
+    "tank/volume": { "mountpoint": "none" },
+    "tank/volume/scratch": { "mountpoint": "/old/scratch", "quota": "10G" }
   }
 }

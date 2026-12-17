@@ -5,20 +5,44 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Read,
     Mutate,
 }
 
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Read => "read",
+            Self::Mutate => "mutate",
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
-    Exec { argv: Vec<String> },
-    ReadFile { path: String },
+    Exec {
+        argv: Vec<String>,
+    },
+    ReadFile {
+        path: String,
+    },
+    /// Seconds since the Unix epoch, as decimal text.
+    Clock,
+}
+
+/// Where in the script the call comes from. Line 0 is "not known".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Site {
+    pub line: usize,
+    pub column: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
+    pub connector: &'static str,
+    pub site: Site,
     pub kind: Kind,
     pub op: Op,
     pub deadline: Duration,
@@ -32,12 +56,13 @@ impl fmt::Display for Call {
         match &self.op {
             Op::Exec { argv } => write!(f, "{}", argv.join(" ")),
             Op::ReadFile { path } => write!(f, "read {path}"),
+            Op::Clock => f.write_str("clock"),
         }
     }
 }
 
-/// What came back from a call that ran to its end. For [`Op::ReadFile`] the content is `stdout`
-/// and `status` is 0.
+/// What came back from a call that ran to its end. For [`Op::ReadFile`] and [`Op::Clock`] the
+/// answer is `stdout` and `status` is 0.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Output {
     pub status: i32,
@@ -84,7 +109,7 @@ pub trait Backend {
 pub type Shared = Rc<RefCell<dyn Backend>>;
 
 /// The situations generated for every call a script makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fault {
     PermissionDenied,
     EmptyOutput,
@@ -106,10 +131,24 @@ impl Fault {
         Self::Interrupted,
     ];
 
-    pub fn applies_to(self, call: &Call) -> bool {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::EmptyOutput | Self::GarbledOutput => call.parses_output,
-            Self::UnexpectedStatus => matches!(call.op, Op::Exec { .. }),
+            Self::PermissionDenied => "permission denied",
+            Self::EmptyOutput => "empty output",
+            Self::GarbledOutput => "garbled output",
+            Self::Timeout => "timeout",
+            Self::UnexpectedStatus => "unexpected status",
+            Self::Failure => "failure",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn applies_to(self, call: &Call) -> bool {
+        match (&call.op, self) {
+            // Reading the clock is not a call that fails; what a test varies is its answer.
+            (Op::Clock, _) => false,
+            (_, Self::EmptyOutput | Self::GarbledOutput) => call.parses_output,
+            (op, Self::UnexpectedStatus) => matches!(op, Op::Exec { .. }),
             _ => true,
         }
     }

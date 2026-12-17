@@ -23,21 +23,38 @@
             fileset = lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./src
-              ./tests
+              ./rustfmt.toml
+              ./crates
               ./examples
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
+          nativeCheckInputs = [ pkgs.procps ];
           meta.mainProgram = "rhaitool";
         };
 
+      lintFor =
+        pkgs:
+        (rhaitoolFor pkgs).overrideAttrs (old: {
+          pname = "rhaitool-lint";
+          nativeBuildInputs = old.nativeBuildInputs ++ [
+            pkgs.clippy
+            pkgs.rustfmt
+          ];
+          buildPhase = ''
+            cargo fmt --all -- --check
+            cargo clippy --offline --workspace --all-targets -- -D warnings
+          '';
+          doCheck = false;
+          installPhase = "touch $out";
+        });
+
       /*
         A script as a program. The build runs the generated checks against the given worlds on the
-        build machine and fails with them; the program that comes out is the script itself, run by
-        the runner built for the machine it is for.
+        build machine and fails with them; what comes out is the script, run by the runner built
+        for the machine it is for, and the witness of the checks beside it.
       */
-      mkRhaiTool =
+      buildScript =
         pkgs:
         {
           name,
@@ -51,29 +68,43 @@
         in
         pkgs.runCommand name { meta.mainProgram = name; } ''
           set -euo pipefail
-          ${lib.getExe checker} check ${lib.escapeShellArg script} ${worldArgs}
-          mkdir -p "$out/bin"
+          mkdir -p "$out/bin" "$out/share/rhaitool"
+          ${lib.getExe checker} check ${lib.escapeShellArg script} ${worldArgs} \
+            > "$out/share/rhaitool/"${lib.escapeShellArg name}.witness.md
           printf '#!%s run\n' ${lib.escapeShellArg (lib.getExe runner)} > "$out/bin/"${lib.escapeShellArg name}
           cat ${lib.escapeShellArg script} >> "$out/bin/"${lib.escapeShellArg name}
           chmod +x "$out/bin/"${lib.escapeShellArg name}
         '';
     in
     {
-      lib = { inherit mkRhaiTool; };
+      lib = { inherit buildScript; };
 
       packages = forAll (pkgs: rec {
         rhaitool = rhaitoolFor pkgs;
         default = rhaitool;
       });
 
-      checks = forAll (pkgs: {
-        rhaitool = rhaitoolFor pkgs;
-        example-volumes = mkRhaiTool pkgs {
-          name = "volumes";
-          script = ./examples/volumes.rhai;
-          worlds = [ ./examples/volumes.world.json ];
-        };
-      });
+      checks = forAll (
+        pkgs:
+        {
+          rhaitool = rhaitoolFor pkgs;
+          lint = lintFor pkgs;
+          example-volumes = buildScript pkgs {
+            name = "volumes";
+            script = ./examples/volumes.rhai;
+            worlds = [
+              ./examples/volumes.world.json
+              ./examples/volumes.fresh.world.json
+            ];
+          };
+        }
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          zfs-vm = import ./nix/zfs-vm.nix {
+            inherit pkgs;
+            rhaitool = rhaitoolFor pkgs;
+          };
+        }
+      );
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {

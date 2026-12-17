@@ -1,0 +1,11 @@
+{
+  "files": {
+    "/etc/storage.json": {
+      "parent": "tank/volume",
+      "volumes": [
+        { "name": "photos", "mountpoint": "/srv/photos", "quota": "200G" }
+      ]
+    }
+  },
+  "zfs": { "tank": {} }
+}

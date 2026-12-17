@@ -1,0 +1,15 @@
+# This crate reaches the machine through `effect::Backend` and nothing else.
+disallowed-types = [
+  { path = "std::process::Command", reason = "the real backend forks, in the rhaitool crate" },
+  { path = "std::fs::File", reason = "the real backend reads files" },
+  { path = "std::net::TcpStream", reason = "no network outside a backend" },
+]
+disallowed-methods = [
+  { path = "std::fs::read", reason = "the real backend reads files" },
+  { path = "std::fs::read_to_string", reason = "the real backend reads files" },
+  { path = "std::fs::write", reason = "no file is written outside a backend" },
+  { path = "std::env::var", reason = "the environment is not an input" },
+  { path = "std::time::SystemTime::now", reason = "the backend's clock is the only clock" },
+  { path = "std::time::Instant::now", reason = "the backend's clock is the only clock" },
+  { path = "std::thread::sleep", reason = "nothing waits outside a backend" },
+]

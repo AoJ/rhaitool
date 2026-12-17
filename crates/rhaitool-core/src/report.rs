@@ -1,0 +1,110 @@
+//! The witness of a check as Markdown: what the script calls, what each run was put through, and
+//! how each ended.
+
+use crate::check::{Report, WorldReport};
+use crate::effect::{Fault, Kind};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+const HELD: &str = "held";
+const BROKEN: &str = "**BROKEN**";
+const NOT_APPLICABLE: &str = "–";
+
+pub fn witness(script: &str, report: &Report) -> String {
+    let mut out = String::new();
+    let violations = report.violations();
+    let verdict = if report.passed() { "PASS" } else { "FAIL" };
+    let faulted: usize = report.worlds.iter().flat_map(|w| &w.calls).map(|c| c.faults.len()).sum();
+    let executed = report.nodes - report.uncovered.len();
+
+    // Writing to a String cannot fail; the results are discarded for that reason alone.
+    let _ = writeln!(out, "# Witness: {script}\n");
+    let _ = writeln!(out, "**{verdict}**\n");
+    let _ = writeln!(out, "| | |\n|---|---|");
+    let _ = writeln!(out, "| worlds | {} |", report.worlds.len());
+    let _ = writeln!(out, "| runs | {} |", report.runs);
+    let _ = writeln!(out, "| faults injected | {faulted} |");
+    let _ = writeln!(out, "| violations | {} |", violations.len());
+    let _ = writeln!(out, "| script nodes executed | {executed} of {} |", report.nodes);
+
+    let _ = writeln!(out, "\n## What the script calls\n");
+    let _ = writeln!(out, "| connector | function | at line |\n|---|---|---|");
+    for (name, sites) in &report.connector_calls {
+        let (connector, function) = name.split_once("::").unwrap_or(("", name));
+        let lines: Vec<String> = sites.iter().map(|site| site.line.to_string()).collect();
+        let _ = writeln!(out, "| {connector} | {function} | {} |", lines.join(", "));
+    }
+
+    for world in &report.worlds {
+        world_section(&mut out, world);
+    }
+
+    if !report.uncovered.is_empty() {
+        let _ = writeln!(out, "\n## Not executed by any run\n");
+        let _ = writeln!(out, "| line:column | source |\n|---|---|");
+        for (site, text) in &report.uncovered {
+            let _ = writeln!(out, "| {}:{} | `{text}` |", site.line, site.column);
+        }
+    }
+
+    if !violations.is_empty() {
+        let _ = writeln!(out, "\n## Violations\n");
+        for violation in &violations {
+            let _ = writeln!(out, "- {violation}");
+        }
+    }
+
+    let _ = writeln!(out, "\n## What a cell means\n");
+    let _ = writeln!(
+        out,
+        "`{HELD}`: with that fault in place of the call's answer, the script failed, made no \
+         mutating call after a failed read, and the next run without faults succeeded and ended \
+         in the same state as a run that never saw the fault. `{NOT_APPLICABLE}`: the fault does \
+         not apply to the call."
+    );
+    out
+}
+
+fn world_section(out: &mut String, world: &WorldReport) {
+    let _ = writeln!(out, "\n## {}\n", world.name);
+    if !world.base.is_empty() {
+        let _ = writeln!(out, "No faults were generated:\n");
+        for problem in &world.base {
+            let _ = writeln!(out, "- {problem}");
+        }
+        return;
+    }
+    let _ = writeln!(out, "The run without faults succeeded, and a second run changed nothing.\n");
+
+    let mut by_connector: BTreeMap<(&str, Kind), usize> = BTreeMap::new();
+    for call in &world.calls {
+        *by_connector.entry((call.call.connector, call.call.kind)).or_default() += 1;
+    }
+    let _ = writeln!(out, "| connector | kind | calls |\n|---|---|---|");
+    for ((connector, kind), count) in &by_connector {
+        let _ = writeln!(out, "| {connector} | {kind} | {count} |");
+    }
+
+    let names: Vec<&str> = Fault::ALL.iter().map(|fault| fault.name()).collect();
+    let _ = writeln!(out, "\n| # | line | kind | call | {} |", names.join(" | "));
+    let _ = writeln!(out, "|---|---|---|---|{}", "---|".repeat(names.len()));
+    for (number, call) in world.calls.iter().enumerate() {
+        let cells: Vec<&str> = Fault::ALL
+            .iter()
+            .map(|fault| match call.faults.iter().find(|(applied, _)| applied == fault) {
+                None => NOT_APPLICABLE,
+                Some((_, problems)) if problems.is_empty() => HELD,
+                Some(_) => BROKEN,
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | `{}` | {} |",
+            number + 1,
+            call.call.site.line,
+            call.call.kind,
+            call.call,
+            cells.join(" | ")
+        );
+    }
+}

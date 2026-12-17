@@ -1,14 +1,15 @@
 //! The engine a script runs in: Rhai with everything that reaches outside removed, the options
 //! that turn silent mistakes into errors switched on, and the checks Rhai does not make itself.
 
+use crate::effect::Site;
 use rhai::packages::{
     ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage,
     BasicStringPackage, LogicPackage, MoreStringPackage, Package,
 };
 use rhai::{
-    ASTNode, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Stmt, AST,
+    AST, ASTNode, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Stmt,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Refused at compile time. `try` would swallow a failed effect; `eval`, `Fn`, `call` and `curry`
 /// reach functions by a name the call check cannot see; `import` loads files; the open-ended
@@ -36,6 +37,22 @@ const MAX_OPERATIONS: u64 = 1_000_000;
 pub struct Runtime {
     pub engine: Engine,
     must_use: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime").field("must_use", &self.must_use).finish_non_exhaustive()
+    }
+}
+
+/// A script that passed every compile-time check.
+#[derive(Debug)]
+pub struct Script {
+    pub ast: AST,
+    /// Every call to a connector function, by its qualified name.
+    pub connector_calls: BTreeMap<String, Vec<Site>>,
+    /// The position of every node, which is what coverage is counted over.
+    pub nodes: BTreeSet<Site>,
 }
 
 impl Default for Runtime {
@@ -83,24 +100,24 @@ impl Runtime {
         self.must_use.insert(qualified_name.to_string());
     }
 
-    pub fn compile(&self, source: &str) -> Result<AST, String> {
+    pub fn compile(&self, source: &str) -> Result<Script, String> {
         let shebang = match source.starts_with("#!") {
             true => source.find('\n').unwrap_or(source.len()),
             false => 0,
         };
-        let source = format!("{}{}", " ".repeat(shebang), &source[shebang..]);
+        let (_, body) = source.split_at(shebang);
+        let source = format!("{}{body}", " ".repeat(shebang));
         let ast = self.engine.compile(&source).map_err(|e| e.to_string())?;
-        self.check_calls(&ast)?;
-        Ok(ast)
+        self.inspect(ast)
     }
 
-    pub fn run(&self, ast: &AST) -> Result<(), String> {
-        self.engine.run_ast(ast).map_err(|e| e.to_string())
+    pub fn run(&self, script: &Script) -> Result<(), String> {
+        self.engine.run_ast(&script.ast).map_err(|e| e.to_string())
     }
 
     /// Rhai resolves a function when the call is reached, so a call in a branch not taken is
     /// never looked up. Look every call up now.
-    fn check_calls(&self, ast: &AST) -> Result<(), String> {
+    fn inspect(&self, ast: AST) -> Result<Script, String> {
         let mut known: BTreeSet<(String, usize)> = BTreeSet::new();
         for signature in self.engine.gen_fn_signatures(true) {
             known.extend(name_and_arity(&signature));
@@ -110,13 +127,23 @@ impl Runtime {
         }
 
         let mut problems = Vec::new();
+        let mut connector_calls: BTreeMap<String, Vec<Site>> = BTreeMap::new();
+        let mut nodes = BTreeSet::new();
         ast.walk(&mut |path| {
-            if let Some(ASTNode::Expr(Expr::InterpolatedString(_, pos))) = path.last() {
+            let Some((node, parents)) = path.split_last() else {
+                return true;
+            };
+            // A constant has no behaviour of its own and the debugger does not always stop at
+            // one; whatever holds it is counted.
+            if !matches!(node, ASTNode::Expr(expr) if expr.is_constant()) {
+                nodes.extend(site_of(node.position()));
+            }
+            if let ASTNode::Expr(Expr::InterpolatedString(_, pos)) = node {
                 // An interpolated `()` becomes empty text and no registered function can refuse
                 // it; `+` can, so text is joined with `+`.
                 problems.push(format!("{pos}: string interpolation is not available, join with +"));
             }
-            let Some(site) = CallSite::of(path) else {
+            let Some(site) = CallSite::of(node, parents) else {
                 return true;
             };
             let name = site.qualified_name();
@@ -124,20 +151,25 @@ impl Runtime {
                 return true;
             }
             if !known.contains(&(name.clone(), site.arity())) {
-                let found =
-                    format!("{}: no function {name} with {} argument(s)", site.pos, site.arity());
-                problems.push(found);
+                let arity = site.arity();
+                problems.push(format!("{}: no function {name} with {arity} argument(s)", site.pos));
             } else if site.statement && self.must_use.contains(&name) {
                 problems.push(format!("{}: the answer of {name} is discarded", site.pos));
+            } else if name.contains("::") {
+                connector_calls.entry(name).or_default().extend(site_of(site.pos));
             }
             true
         });
 
         match problems.is_empty() {
-            true => Ok(()),
+            true => Ok(Script { ast, connector_calls, nodes }),
             false => Err(problems.join("\n")),
         }
     }
+}
+
+pub(crate) fn site_of(pos: Position) -> Option<Site> {
+    Some(Site { line: pos.line()?, column: pos.position()? })
 }
 
 fn unit_in_text<T>() -> Result<T, Box<EvalAltResult>> {
@@ -152,8 +184,7 @@ struct CallSite<'a> {
 }
 
 impl<'a> CallSite<'a> {
-    fn of(path: &[ASTNode<'a>]) -> Option<Self> {
-        let (node, parents) = path.split_last()?;
+    fn of(node: &ASTNode<'a>, parents: &[ASTNode<'a>]) -> Option<Self> {
         let is_statement = matches!(parents.last(), Some(ASTNode::Stmt(Stmt::Expr(_))));
         let (call, pos, method, statement) = match node {
             ASTNode::Stmt(Stmt::FnCall(call, pos)) => (call, pos, false, true),
@@ -184,7 +215,7 @@ impl<'a> CallSite<'a> {
     }
 }
 
-/// `zfs::get(_: ImmutableString, _: ImmutableString) -> …` to `("zfs::get", 2)`.
+/// `zfs::get(_, _) -> …` to `("zfs::get", 2)`.
 fn name_and_arity(signature: &str) -> Option<(String, usize)> {
     let (name, rest) = signature.split_once('(')?;
     let mut depth = 1_usize;
@@ -193,7 +224,7 @@ fn name_and_arity(signature: &str) -> Option<(String, usize)> {
     for c in rest.chars() {
         match c {
             '(' | '<' | '[' => depth += 1,
-            ')' | '>' | ']' => depth -= 1,
+            ')' | '>' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 1 => commas += 1,
             c if !c.is_whitespace() => empty = false,
             _ => {}
@@ -204,4 +235,19 @@ fn name_and_arity(signature: &str) -> Option<(String, usize)> {
     }
     let arity = if empty { 0 } else { commas + 1 };
     Some((name.trim().to_string(), arity))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_and_arity;
+
+    #[test]
+    fn signatures_give_name_and_arity() {
+        let of = |s| name_and_arity(s);
+        assert_eq!(of("zfs::get(_, _)"), Some(("zfs::get".into(), 2)));
+        assert_eq!(of("clock::unix()"), Some(("clock::unix".into(), 0)));
+        assert_eq!(of("len(map: &mut Map) -> i64"), Some(("len".into(), 1)));
+        assert_eq!(of("f(a: Map<K, V>, b: (i64, i64)) -> X"), Some(("f".into(), 2)));
+        assert_eq!(of("not a signature"), None);
+    }
 }

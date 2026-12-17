@@ -1,0 +1,14 @@
+[package]
+name = "rhaitool-core"
+description = "The pure part of rhaitool: engine, effect boundary, connectors, in-memory world, generated checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rhai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

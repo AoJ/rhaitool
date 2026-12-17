@@ -1,9 +1,10 @@
 //! What the engine refuses, and when.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
-use rhaitool::backend::mem::{MemBackend, World};
-use rhaitool::connector::register_all;
-use rhaitool::effect::Shared;
-use rhaitool::runtime::Runtime;
+use rhaitool_core::connector::register_all;
+use rhaitool_core::effect::Shared;
+use rhaitool_core::mem::{MemBackend, World};
+use rhaitool_core::runtime::Runtime;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,8 +25,9 @@ fn compile_error(source: &str) -> String {
 
 fn run(source: &str) -> Result<(), String> {
     let rt = runtime();
-    let ast = rt.compile(source).unwrap_or_else(|why| panic!("does not compile: {source}: {why}"));
-    rt.run(&ast)
+    let script =
+        rt.compile(source).unwrap_or_else(|why| panic!("does not compile: {source}: {why}"));
+    rt.run(&script)
 }
 
 #[test]
@@ -71,10 +73,19 @@ fn the_real_clock_and_sleep_are_not_there() {
 
 #[test]
 fn a_discarded_answer_is_a_compile_error() {
-    assert!(
-        compile_error("zfs::exists(\"tank\");").contains("the answer of zfs::exists is discarded")
-    );
-    assert!(compile_error("json::read(\"/x\");").contains("the answer of json::read is discarded"));
+    for (source, name) in [
+        ("zfs::exists(\"tank\");", "zfs::exists"),
+        ("json::read(\"/x\");", "json::read"),
+        ("clock::unix();", "clock::unix"),
+    ] {
+        let why = compile_error(source);
+        assert!(why.contains(&format!("the answer of {name} is discarded")), "{why}");
+    }
+}
+
+#[test]
+fn string_interpolation_does_not_compile() {
+    assert!(compile_error("let v = (); print(`x${v}y`);").contains("string interpolation"));
 }
 
 #[test]
@@ -96,11 +107,6 @@ fn unit_joined_into_text_is_a_runtime_error() {
 }
 
 #[test]
-fn string_interpolation_does_not_compile() {
-    assert!(compile_error("let v = (); print(`x${v}y`);").contains("string interpolation"));
-}
-
-#[test]
 fn ordinary_scripts_still_work() {
     run("#!/usr/bin/env rhaitool run\nlet a = [1, 2, 3]; let s = 0; for x in a { s += x; } if s != 6 { throw \"sum\"; }").unwrap();
     run("fn double(x) { x * 2 } if double(2) != 4 { throw \"fn\"; }").unwrap();
@@ -116,15 +122,18 @@ fn a_runaway_script_is_stopped() {
 }
 
 #[test]
-fn names_that_could_be_read_as_options_are_refused() {
+fn names_and_values_zfs_could_misread_are_refused() {
     for source in [
-        "zfs::ensure_dataset(\"-r\");",
-        "zfs::ensure_dataset(\"tank//a\");",
-        "zfs::ensure_dataset(\"tank/a b\");",
+        "zfs::ensure_dataset(\"-r\", #{});",
+        "zfs::ensure_dataset(\"tank//a\", #{});",
+        "zfs::ensure_dataset(\"tank/a b\", #{});",
+        "zfs::ensure_dataset(\"tank/a\", #{ quota: \"1.5G\" });",
+        "zfs::ensure_dataset(\"tank/a\", #{ quota: 5 });",
         "let v = zfs::get(\"tank\", \"-o\");",
         "zfs::ensure_property(\"tank\", \"quota\", \"\");",
+        "zfs::ensure_property(\"tank\", \"quota\", \"1GB\");",
     ] {
         let why = run(source).unwrap_err();
-        assert!(why.contains("is not a"), "{source}: {why}");
+        assert!(why.contains("is not"), "{source}: {why}");
     }
 }
