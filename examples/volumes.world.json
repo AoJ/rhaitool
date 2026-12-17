@@ -1,0 +1,14 @@
+{
+  "files": {
+    "/etc/storage.json": {
+      "volumes": [
+        { "dataset": "tank/volume/photos", "mountpoint": "/srv/photos", "quota": "200G" },
+        { "dataset": "tank/volume/scratch", "mountpoint": "/srv/scratch", "quota": null }
+      ]
+    }
+  },
+  "zfs": {
+    "tank": {},
+    "tank/volume/scratch": { "mountpoint": "/old/scratch" }
+  }
+}

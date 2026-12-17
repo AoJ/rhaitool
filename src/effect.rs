@@ -1,0 +1,132 @@
+//! The effect boundary: what a connector may ask of the world, and what the world may answer.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Read,
+    Mutate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    Exec { argv: Vec<String> },
+    ReadFile { path: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub kind: Kind,
+    pub op: Op,
+    pub deadline: Duration,
+    /// Whether the caller interprets the bytes that come back. A call whose output is ignored
+    /// cannot notice invalid data, so none is generated for it.
+    pub parses_output: bool,
+}
+
+impl fmt::Display for Call {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.op {
+            Op::Exec { argv } => write!(f, "{}", argv.join(" ")),
+            Op::ReadFile { path } => write!(f, "read {path}"),
+        }
+    }
+}
+
+/// What came back from a call that ran to its end. For [`Op::ReadFile`] the content is `stdout`
+/// and `status` is 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    pub fn ok(stdout: impl Into<Vec<u8>>) -> Self {
+        Self { status: 0, stdout: stdout.into(), stderr: Vec::new() }
+    }
+
+    pub fn failed(status: i32, stderr: impl Into<Vec<u8>>) -> Self {
+        Self { status, stdout: Vec::new(), stderr: stderr.into() }
+    }
+}
+
+/// A call that did not run to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    NotFound,
+    PermissionDenied,
+    Timeout,
+    Interrupted,
+    Other(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("not found"),
+            Self::PermissionDenied => f.write_str("permission denied"),
+            Self::Timeout => f.write_str("timed out"),
+            Self::Interrupted => f.write_str("interrupted"),
+            Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+pub trait Backend {
+    fn call(&mut self, call: &Call) -> Result<Output, Failure>;
+}
+
+pub type Shared = Rc<RefCell<dyn Backend>>;
+
+/// The situations generated for every call a script makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    PermissionDenied,
+    EmptyOutput,
+    GarbledOutput,
+    Timeout,
+    UnexpectedStatus,
+    Failure,
+    Interrupted,
+}
+
+impl Fault {
+    pub const ALL: [Self; 7] = [
+        Self::PermissionDenied,
+        Self::EmptyOutput,
+        Self::GarbledOutput,
+        Self::Timeout,
+        Self::UnexpectedStatus,
+        Self::Failure,
+        Self::Interrupted,
+    ];
+
+    pub fn applies_to(self, call: &Call) -> bool {
+        match self {
+            Self::EmptyOutput | Self::GarbledOutput => call.parses_output,
+            Self::UnexpectedStatus => matches!(call.op, Op::Exec { .. }),
+            _ => true,
+        }
+    }
+
+    /// What the world answers instead of running the call. The call itself has no effect.
+    pub fn answer(self, call: &Call) -> Result<Output, Failure> {
+        let exec = matches!(call.op, Op::Exec { .. });
+        match self {
+            Self::PermissionDenied if exec => Ok(Output::failed(1, "permission denied\n")),
+            Self::PermissionDenied => Err(Failure::PermissionDenied),
+            Self::EmptyOutput => Ok(Output::ok("")),
+            Self::GarbledOutput => Ok(Output::ok(b"\xff\xfe\x00garbled\n\n\x1b[0m".to_vec())),
+            Self::Timeout => Err(Failure::Timeout),
+            Self::UnexpectedStatus => Ok(Output::failed(42, "")),
+            Self::Failure if exec => Ok(Output::failed(1, "")),
+            Self::Failure => Err(Failure::Other("input/output error".into())),
+            Self::Interrupted => Err(Failure::Interrupted),
+        }
+    }
+}
