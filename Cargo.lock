@@ -260,8 +260,21 @@ dependencies = [
 name = "rhaitool"
 version = "0.0.0"
 dependencies = [
+ "rhai",
+ "rhaitool-clock",
  "rhaitool-core",
+ "rhaitool-json",
+ "rhaitool-zfs",
  "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "rhaitool-clock"
+version = "0.0.0"
+dependencies = [
+ "rhai",
+ "rhaitool-core",
  "serde_json",
 ]
 
@@ -270,6 +283,25 @@ name = "rhaitool-core"
 version = "0.0.0"
 dependencies = [
  "rhai",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhaitool-json"
+version = "0.0.0"
+dependencies = [
+ "rhai",
+ "rhaitool-core",
+ "serde_json",
+]
+
+[[package]]
+name = "rhaitool-zfs"
+version = "0.0.0"
+dependencies = [
+ "rhai",
+ "rhaitool-core",
  "serde",
  "serde_json",
 ]

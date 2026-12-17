@@ -9,19 +9,27 @@ clippy, builds the example through `lib.buildScript` and runs the VM test agains
 
 ## 1. Structure and enforced boundaries — in force
 
-Two crates, and the split is the architecture:
+The crate split is the architecture:
 
 | crate | may | may not |
 |---|---|---|
-| `rhaitool-core` | engine, effect boundary, connectors and their models, in-memory world, checks, report | fork, open a file, read the clock or the environment, sleep |
-| `rhaitool` | the real backend, the command line, conformance against real tools | hold logic a check should cover |
+| `crates/rhaitool-core` | engine, effect boundary, what a connector is, in-memory world, checks, conformance comparison, report | know any tool; fork, open a file, read the clock or the environment, sleep |
+| `connectors/<name>` (`rhaitool-<name>`) | one tool: its script functions, its model, its conformance steps, its tests | use another connector; fork, open a file, read the clock or the environment, sleep |
+| `crates/rhaitool` | the real backend, the command line, the list of connectors it is built with | hold logic a check should cover |
 
-`crates/rhaitool-core/clippy.toml` lists `std::process::Command`, `std::fs`, `SystemTime::now`,
-`Instant::now`, `std::env::var` and `thread::sleep` as disallowed, so reaching outside from the
-core fails the lint. `unsafe_code = "forbid"` holds for the whole workspace.
+A connector is a crate, not a module, because the compiler then holds the boundary: it sees only
+the core's public API, never another connector's insides, and it declares its own dependencies.
+`cargo test -p rhaitool-zfs` tests one connector, and at a hundred of them they build in parallel
+and only the changed one rebuilds. The cost is a ten-line `Cargo.toml` and one line in
+`crates/rhaitool/src/lib.rs`.
 
-Version, edition and licence are set once in `[workspace.package]`; dependencies shared by both
-crates once in `[workspace.dependencies]`.
+The root `clippy.toml` lists `std::process::Command`, `std::fs`, `SystemTime::now`,
+`Instant::now`, `std::env::var` and `thread::sleep` as disallowed. Clippy takes the nearest
+`clippy.toml` above a crate, so every crate, a new connector included, is pure by default; only
+`crates/rhaitool` has its own, empty one. `unsafe_code = "forbid"` holds for the whole workspace.
+
+Version, edition and licence are set once in `[workspace.package]`; dependencies, the crates of
+this workspace among them, once in `[workspace.dependencies]`.
 
 ## 2. Toolchain — in force
 
@@ -60,12 +68,13 @@ where it runs.
 
 | layer | where | what it is for |
 |---|---|---|
-| unit | `#[cfg(test)]` in the core | pure helpers, with a pair at every edge (`15E` fits, `16E` does not) |
-| engine | `crates/rhaitool-core/tests/runtime.rs` | everything the engine refuses, one test per refusal |
-| checks | `crates/rhaitool-core/tests/check.rs` | the generated runs on the example, and one test per property that shows the property *failing* |
-| witness | `examples/volumes.witness.md` | the report of the example, compared byte for byte |
+| unit | `#[cfg(test)]` beside the code | pure helpers, with a pair at every edge (`15E` fits, `16E` does not) |
+| engine | `crates/rhaitool-core/tests/runtime.rs` | everything the engine refuses, one test per refusal, with a connector that has no effects |
+| connector | `connectors/<name>/tests/<name>.rs` | what it refuses and reports, its script under the generated runs, and a broken variant of it that a property catches |
+| examples | `crates/rhaitool/tests/examples.rs` | every example under the generated runs, against the connectors the binary is built with |
+| witness | `examples/*.witness.md` | the report of each example, compared byte for byte |
 | real backend | `crates/rhaitool/tests/real.rs` | real processes: deadline, process group, held-open output, locale |
-| conformance | `nix/zfs-vm.nix` | the model's answers against the real tool's, and the example run for real |
+| conformance | `connectors/<name>/tests/vm.nix` | the model's answers against the real tool's, and the connector's script run for real |
 
 Rules:
 
@@ -78,7 +87,7 @@ Rules:
 
 Open, in the order they look worth it:
 
-- `proptest` for the three parsers: `single_line`, `bytes`, `name_and_arity`.
+- `proptest` for the three parsers: `single_line` and `bytes` in zfs, `name_and_arity` in the core.
 - `cargo-mutants` on `rhaitool-core`. It measures whether the tests above assert anything.
 - The witness test prints the whole report on a mismatch; `insta` would show a diff. Not worth a
   dependency yet.
@@ -109,7 +118,23 @@ Open:
 
 ## 8. Connectors — in force
 
-These are the rules a connector is reviewed against. `connector/zfs.rs` is the reference.
+These are the rules a connector is reviewed against. `connectors/zfs` is the reference.
+
+A connector is a directory, and everything about it is in it:
+
+```text
+connectors/<name>/
+  Cargo.toml          rhaitool-<name>; added to [workspace.dependencies] and crates/rhaitool
+  src/lib.rs          pub const CONNECTOR, the script functions, argument validation
+  src/model.rs        the in-memory tool; its state is the world's "<program>" key
+  src/conformance.rs  the commands that hold the model to the real tool
+  tests/<name>.rs     the Rust tests
+  tests/<script>.rhai the script the VM test runs, also checked by the Rust tests
+  tests/vm.nix        the NixOS test against the real tool; the flake finds it by this name
+```
+
+A connector that runs no program (`clock`, `json`) has no model, no conformance and no VM test:
+its effects are ones the core's own backends answer.
 
 1. **"Could not find out" is never "is not there".** Only the one reply that means absence is
    absence. Every other reply is an error. Where the tool gives the same reply for two situations
@@ -148,11 +173,11 @@ These are the rules a connector is reviewed against. `connector/zfs.rs` is the r
 
 ```text
 [ ] nix flake check passes
-[ ] a new refusal of the engine has a test in tests/runtime.rs
+[ ] a new refusal of the engine has a test in crates/rhaitool-core/tests/runtime.rs
 [ ] a new property of check has a test that breaks it
 [ ] a new or changed connector function: validated arguments, declared calls, a code for every
-    failure, model beside it,
-    steps added to conformance, VM test green
+    failure, the model changed with it, steps added to conformance, VM test green
+[ ] a new connector: the directory as in section 8, listed in crates/rhaitool/src/lib.rs
 [ ] the witness was regenerated and its diff read
 [ ] no new #[allow] without a reason; no new dependency without one in the commit message
 [ ] README and this file still describe what the code does

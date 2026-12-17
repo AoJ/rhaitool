@@ -1,5 +1,5 @@
-# rhaitool against a real zfs: the model's answers compared with zfs's own, and the example
-# script run for real, twice, as root and as a user who may not change the pool.
+# The zfs connector against a real zfs: the model's answers compared with zfs's own, and
+# datasets.rhai run for real, as root and as a user who may not change the pool.
 { pkgs, rhaitool }:
 pkgs.testers.runNixOSTest {
   name = "rhaitool-zfs";
@@ -9,26 +9,11 @@ pkgs.testers.runNixOSTest {
     networking.hostId = "8425e349";
     virtualisation.emptyDiskImages = [ 1024 ];
     environment.systemPackages = [ rhaitool ];
-    environment.etc."storage.json".text = builtins.toJSON {
-      parent = "tank/volume";
-      volumes = [
-        {
-          name = "photos";
-          mountpoint = "/srv/photos";
-          quota = "200G";
-        }
-        {
-          name = "scratch";
-          mountpoint = "/srv/scratch";
-          quota = null;
-        }
-      ];
-    };
     users.users.alice.isNormalUser = true;
   };
 
   testScript = ''
-    script = "${../examples/volumes.rhai}"
+    script = "${./datasets.rhai}"
     machine.wait_for_unit("multi-user.target")
     machine.succeed("zpool create tank /dev/vdb")
 

@@ -1,6 +1,6 @@
 [package]
 name = "rhaitool-core"
-description = "The pure part of rhaitool: engine, effect boundary, connectors, in-memory world, generated checks"
+description = "The pure part of rhaitool: engine, effect boundary, what a connector is, in-memory world, generated checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

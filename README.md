@@ -31,7 +31,7 @@ How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
 ```
 rhaitool run [-v] <script>
 rhaitool check <script> --world <world.json>...     the witness on stdout
-rhaitool conformance zfs <pool>                     the zfs model against the zfs on this machine
+rhaitool conformance <connector> <target>           a model against the real tool, e.g. zfs on a pool
 ```
 
 `nix develop` is the shell, `nix flake check` the gate. `lib.buildScript` turns a script into a
@@ -43,13 +43,15 @@ program whose build fails when `check` does, with the witness beside it.
 |---|---|
 | `crates/rhaitool-core/src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
 | `crates/rhaitool-core/src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
-| `crates/rhaitool-core/src/connector/` | one file per tool: its script functions and its in-memory model |
+| `crates/rhaitool-core/src/connector.rs` | what a connector hands the rest: its functions, its model, its conformance steps |
 | `crates/rhaitool-core/src/mem.rs` | the world: answers from models, records every call, injects one fault |
 | `crates/rhaitool-core/src/check.rs` | the generated runs and the properties they are held to |
+| `crates/rhaitool-core/src/conformance.rs` | a model compared with the real tool, step by step |
 | `crates/rhaitool-core/src/report.rs` | the witness |
 | `crates/rhaitool/src/real.rs` | the backend that touches the machine |
-| `crates/rhaitool/src/conformance.rs` | a model compared with the real tool |
-| `nix/zfs-vm.nix` | conformance and the example against a real zfs, in a VM |
+| `crates/rhaitool/src/lib.rs` | the connectors the binary is built with |
+| `connectors/<name>/` | one crate per tool, with its model, conformance steps, Rust tests and VM test |
+| `examples/` | scripts that use several connectors, their worlds and witnesses |
 
 ## What `check` does
 
@@ -67,8 +69,10 @@ Properties:
 - the run after a faulted run succeeds and ends in the same state as the run without faults;
 - every node of the script that is not a constant is executed by at least one run.
 
-A world sets the files, the datasets and the clock. A branch that depends on any of them needs a
-world that reaches it, or the build fails naming the line.
+A world sets the clock, the files, and each program's state under the program's name
+(`"zfs": { "tank": {} }`) in the shape its model reads. A key no model owns, or a state its model
+cannot read, fails the check. A branch that depends on any of them needs a world that reaches it,
+or the build fails naming the line.
 
 ## Errors
 
@@ -119,7 +123,7 @@ Measured, Rhai 1.27.0, OpenZFS as in nixpkgs of `flake.lock`:
 - **The generated runs found two mistakes in this repository's own code** on their first use: the
   clock counted as state a script leaves behind, and constants counted as nodes to execute.
 - A connector that takes "could not find out" for "is not there" is caught with no test written
-  for it (`tests/check.rs`).
+  for it (`connectors/zfs/tests/zfs.rs`).
 - The example: 256 runs over two worlds, about three seconds unoptimised.
 
 Not done, or known to be weak:

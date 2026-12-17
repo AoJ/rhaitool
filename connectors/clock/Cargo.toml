@@ -1,0 +1,16 @@
+[package]
+name = "rhaitool-clock"
+description = "rhaitool connector: The time, as the backend tells it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rhai.workspace = true
+rhaitool-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

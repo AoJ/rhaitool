@@ -187,7 +187,7 @@ fn envelope(error: EvalAltResult) -> Error {
     Error::new(Code::Script, innermost.to_string()).at(site)
 }
 
-pub(crate) fn site_of(pos: Position) -> Option<Site> {
+pub fn site_of(pos: Position) -> Option<Site> {
     Some(Site { line: pos.line()?, column: pos.position()? })
 }
 

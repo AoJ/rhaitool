@@ -1,17 +1,20 @@
 //! `json::read(path)`: a file's JSON object as a map.
 
-use super::{Cx, lift};
-use crate::effect::{Kind, Op, Shared};
-use crate::error::{Code, Error};
-use crate::runtime::Runtime;
 use rhai::{ImmutableString, Module, NativeCallContext};
+use rhaitool_core::connector::{Connector, Cx, lift};
+use rhaitool_core::effect::{Kind, Op, Shared};
+use rhaitool_core::error::{Code, Error};
+use rhaitool_core::runtime::Runtime;
 use std::time::Duration;
 
 const NAME: &str = "json";
 const DEADLINE: Duration = Duration::from_secs(10);
 
-pub fn register(rt: &mut Runtime, backend: Shared) {
+pub const CONNECTOR: Connector = Connector { name: NAME, register, model: None, conformance: None };
+
+fn register(rt: &mut Runtime, backend: &Shared) {
     let mut module = Module::new();
+    let backend = backend.clone();
     module.set_native_fn("read", move |ctx: NativeCallContext, path: ImmutableString| {
         let text = lift(&ctx, read(&Cx::of(&ctx, &backend, NAME), &path))?;
         let parsed = ctx.engine().parse_json(&text, true);

@@ -1,17 +1,15 @@
 //! Generated tests: replay a script against the in-memory backend under every failure each of its
 //! calls can meet, and hold every replay to the same few properties.
 
+use crate::connector::{Connector, Model, runtime};
 use crate::effect::{Call, Fault, Kind, Shared, Site};
 use crate::error::{Code, Error};
 use crate::mem::{Entry, MemBackend, World};
-use crate::runtime::{Runtime, site_of};
+use crate::runtime::site_of;
 use rhai::debugger::DebuggerCommand;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-
-/// Registers the connectors a script may use.
-pub type Setup<'a> = &'a dyn Fn(&mut Runtime, &Shared);
 
 type Hits = Rc<RefCell<BTreeSet<Site>>>;
 
@@ -86,7 +84,8 @@ struct Run {
 
 struct Checker<'a> {
     source: &'a str,
-    setup: Setup<'a>,
+    connectors: &'a [Connector],
+    models: Vec<Model>,
     hits: Hits,
     runs: usize,
 }
@@ -94,10 +93,9 @@ struct Checker<'a> {
 impl Checker<'_> {
     fn run(&mut self, world: &World, inject: Option<(usize, Fault)>) -> Run {
         self.runs += 1;
-        let mem = Rc::new(RefCell::new(MemBackend::new(world.clone(), inject)));
+        let mem = Rc::new(RefCell::new(MemBackend::new(world.clone(), &self.models, inject)));
         let shared: Shared = mem.clone();
-        let mut rt = Runtime::new();
-        (self.setup)(&mut rt, &shared);
+        let mut rt = runtime(self.connectors, &shared);
         rt.engine.on_print(|_| {});
         rt.engine.on_debug(|_, _, _| {});
         let seen = self.hits.clone();
@@ -123,10 +121,14 @@ impl Checker<'_> {
     fn world(&mut self, name: &str, world: &World) -> WorldReport {
         let mut report =
             WorldReport { name: name.to_string(), base: Vec::new(), calls: Vec::new() };
+        let owned = |program: &&String| self.models.iter().any(|m| m.program == program.as_str());
+        let unowned = world.programs.keys().filter(|program| !owned(program));
+        report.base.extend(unowned.map(|program| format!("no model owns `{program}`")));
+        if !report.base.is_empty() {
+            return report;
+        }
         let clean = self.run(world, None);
-        report
-            .base
-            .extend(clean.unsupported.iter().map(|call| format!("no model answers `{call}`")));
+        report.base.extend(clean.unsupported.iter().cloned());
         if let Err(why) = &clean.result {
             report.base.push(format!("the run without faults failed: {why}"));
         }
@@ -197,13 +199,16 @@ fn not_converged(again: &Run, end: &World) -> Option<String> {
 }
 
 /// `Err` when the script does not compile; otherwise the report of every generated run.
-pub fn check(source: &str, worlds: &[(String, World)], setup: Setup) -> Result<Report, Error> {
-    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), None)));
-    let mut rt = Runtime::new();
-    setup(&mut rt, &scratch);
-    let script = rt.compile(source)?;
+pub fn check(
+    source: &str,
+    worlds: &[(String, World)],
+    connectors: &[Connector],
+) -> Result<Report, Error> {
+    let models: Vec<Model> = connectors.iter().filter_map(|connector| connector.model).collect();
+    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), &models, None)));
+    let script = runtime(connectors, &scratch).compile(source)?;
 
-    let mut checker = Checker { source, setup, hits: Hits::default(), runs: 0 };
+    let mut checker = Checker { source, connectors, models, hits: Hits::default(), runs: 0 };
     let worlds = worlds.iter().map(|(name, world)| checker.world(name, world)).collect();
 
     let hits = checker.hits.borrow();

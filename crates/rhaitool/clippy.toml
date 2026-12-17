@@ -1,0 +1,1 @@
+# The one crate that touches the machine: the root clippy.toml's bans do not apply here.

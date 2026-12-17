@@ -1,14 +1,14 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a command-line program's two outputs
 
-use rhaitool::conformance;
+use rhaitool::CONNECTORS;
 use rhaitool::real::RealBackend;
 use rhaitool_core::check::check;
-use rhaitool_core::connector::register_all;
+use rhaitool_core::conformance::compare;
+use rhaitool_core::connector::runtime;
 use rhaitool_core::effect::Shared;
 use rhaitool_core::error::Error;
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
-use rhaitool_core::runtime::Runtime;
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 const USAGE: &str = "usage: rhaitool run [-v] <script>
        rhaitool check <script> --world <world.json>...
-       rhaitool conformance zfs <pool>";
+       rhaitool conformance <connector> <target>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         ["run", "-v", script] => run_script(script, true),
         ["run", script] => run_script(script, false),
         ["check", script, worlds @ ..] if !worlds.is_empty() => check_script(script, worlds),
-        ["conformance", "zfs", pool] => conformance_zfs(pool),
+        ["conformance", connector, target] => conformance(connector, target),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -58,8 +58,7 @@ fn run_script(path: &str, verbose: bool) -> Result<(), String> {
     let source = read(path)?;
     let log: Option<fn(&str)> = verbose.then_some(|line| eprintln!("rhaitool: {line}"));
     let backend: Shared = Rc::new(RefCell::new(RealBackend { log }));
-    let mut rt = Runtime::new();
-    register_all(&mut rt, &backend);
+    let rt = runtime(&CONNECTORS, &backend);
     let script = rt.compile(&source).map_err(|e| located(path, &e))?;
     rt.run(&script).map_err(|e| located(path, &e))
 }
@@ -74,7 +73,7 @@ fn check_script(path: &str, args: &[&str]) -> Result<(), String> {
         worlds.push((name_of(world_path), world));
     }
 
-    let report = check(&source, &worlds, &register_all).map_err(|e| located(path, &e))?;
+    let report = check(&source, &worlds, &CONNECTORS).map_err(|e| located(path, &e))?;
     print!("{}", witness(&name_of(path), &report));
     let summary = format!(
         "{path}: {} run(s), {} violation(s), {} node(s) not executed",
@@ -91,11 +90,19 @@ fn check_script(path: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn conformance_zfs(pool: &str) -> Result<(), String> {
-    let (table, wrong) = conformance::zfs(pool);
+fn conformance(name: &str, target: &str) -> Result<(), String> {
+    let connector = CONNECTORS.iter().find(|connector| connector.name == name);
+    let connector = connector.ok_or_else(|| format!("no connector {name}"))?;
+    let (Some(model), Some(steps)) = (connector.model, connector.conformance) else {
+        return Err(format!("the {name} connector has no model to hold to the real program"));
+    };
+    let (table, wrong) = compare(&mut RealBackend::default(), model, steps(target));
     print!("{table}");
     match wrong {
         0 => Ok(()),
-        _ => Err(format!("the zfs model differs from zfs on {pool} in {wrong} step(s)")),
+        _ => Err(format!(
+            "the {name} model differs from {} on {target} in {wrong} step(s)",
+            model.program
+        )),
     }
 }

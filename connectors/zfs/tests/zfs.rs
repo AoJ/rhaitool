@@ -1,0 +1,159 @@
+//! `zfs::` against the in-memory zfs: what it refuses, what it reports, and that the generated
+//! runs catch the mistake it exists to prevent.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use rhai::{EvalAltResult, ImmutableString, Map, Module, NativeCallContext};
+use rhaitool_core::check::{Report, check};
+use rhaitool_core::connector::{Connector, Cx, runtime};
+use rhaitool_core::effect::{Kind, Op, Shared, Site};
+use rhaitool_core::error::Error;
+use rhaitool_core::mem::{MemBackend, World};
+use rhaitool_core::report::witness;
+use rhaitool_core::runtime::Runtime;
+use rhaitool_zfs::CONNECTOR;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+const DATASETS: &str = include_str!("datasets.rhai");
+
+fn world(json: &str) -> World {
+    serde_json::from_str(json).expect("world")
+}
+
+fn checked(script: &str, worlds: &[(&str, &str)], connector: Connector) -> Report {
+    let worlds: Vec<(String, World)> =
+        worlds.iter().map(|(name, json)| (name.to_string(), world(json))).collect();
+    check(script, &worlds, &[connector]).expect("compiles")
+}
+
+fn violations(script: &str, world_json: &str) -> Vec<String> {
+    checked(script, &[("w", world_json)], CONNECTOR).violations()
+}
+
+fn run(script: &str, world_json: &str) -> Result<(), Error> {
+    let models = [CONNECTOR.model.expect("zfs has a model")];
+    let backend: Shared = Rc::new(RefCell::new(MemBackend::new(world(world_json), &models, None)));
+    let rt = runtime(&[CONNECTOR], &backend);
+    rt.compile(script).and_then(|script| rt.run(&script))
+}
+
+#[test]
+fn the_vm_script_holds_under_every_generated_fault() {
+    let worlds = [
+        ("empty pool", r#"{ "zfs": { "tank": {} } }"#),
+        (
+            "made",
+            r#"{ "zfs": { "tank": {}, "tank/volume": { "mountpoint": "none" },
+              "tank/volume/photos": { "mountpoint": "/srv/photos", "quota": "200G" },
+              "tank/volume/scratch": { "mountpoint": "/srv/scratch" } } }"#,
+        ),
+    ];
+    let report = checked(DATASETS, &worlds, CONNECTOR);
+    assert!(report.passed(), "{:#?} {:#?}", report.violations(), report.uncovered);
+}
+
+#[test]
+fn names_and_values_zfs_could_misread_are_refused() {
+    for source in [
+        "zfs::ensure_dataset(\"-r\", #{});",
+        "zfs::ensure_dataset(\"tank//a\", #{});",
+        "zfs::ensure_dataset(\"tank/a b\", #{});",
+        "zfs::ensure_dataset(\"tank/a\", #{ quota: \"1.5G\" });",
+        "zfs::ensure_dataset(\"tank/a\", #{ quota: 5 });",
+        "let v = zfs::get(\"tank\", \"-o\");",
+        "zfs::ensure_property(\"tank\", \"quota\", \"\");",
+        "zfs::ensure_property(\"tank\", \"quota\", \"1GB\");",
+    ] {
+        let error = run(source, r#"{ "zfs": { "tank": {} } }"#).unwrap_err();
+        assert_eq!(error.code.as_str(), "invalid_argument", "{source}: {error}");
+        assert!(error.message.contains("is not"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn a_missing_parent_is_an_error_not_something_made_in_passing() {
+    let error = run(
+        "let a = 1;\n\n  zfs::ensure_dataset(\"tank/a/b\", #{});",
+        r#"{ "zfs": { "tank": {} } }"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "3:8: not_found: zfs create tank/a/b: its parent tank/a does not exist"
+    );
+}
+
+#[test]
+fn a_pool_that_is_not_there_is_an_error() {
+    let error = run("zfs::ensure_dataset(\"tank/a\", #{});", "{}").unwrap_err();
+    assert_eq!(error.code.as_str(), "not_found", "{error}");
+    assert!(error.message.contains("its parent tank does not exist"), "{error}");
+}
+
+#[test]
+fn a_property_the_model_does_not_know_fails_the_check() {
+    let found = violations(
+        r#"zfs::ensure_property("tank", "compression", "zstd");"#,
+        r#"{ "zfs": { "tank": {} } }"#,
+    );
+    assert!(
+        found
+            .iter()
+            .any(|v| v.contains("no model answers `zfs get -Hp -o value compression tank`")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_world_the_model_cannot_read_fails_the_check() {
+    let found = violations(r#"let e = zfs::exists("tank");"#, r#"{ "zfs": ["tank"] }"#);
+    assert!(found.iter().any(|v| v.contains("not one the model reads")), "{found:#?}");
+    let found = violations(r#"let e = zfs::exists("tank");"#, r#"{ "zsf": { "tank": {} } }"#);
+    assert!(found.iter().any(|v| v.contains("no model owns `zsf`")), "{found:#?}");
+}
+
+/// The mistake from the bash this replaces: every reply but success means "not there".
+fn naive_register(rt: &mut Runtime, backend: &Shared) {
+    let mut module = Module::new();
+    let b = backend.clone();
+    module.set_native_fn(
+        "ensure_dataset",
+        move |ctx: NativeCallContext,
+              ds: ImmutableString,
+              _: Map|
+              -> Result<(), Box<EvalAltResult>> {
+            let line = ctx.call_position().line().unwrap_or(0);
+            let cx = Cx::new(&b, "zfs", Site { line, column: 0 });
+            let zfs = |kind, args: &[&str]| {
+                let argv = std::iter::once("zfs").chain(args.iter().copied());
+                let op = Op::Exec { argv: argv.map(str::to_string).collect() };
+                cx.call(kind, op, Duration::from_secs(60), false)
+            };
+            let listed = zfs(Kind::Read, &["list", "-H", "-o", "name", &ds]);
+            if !matches!(listed, Ok(out) if out.status == 0) {
+                let _ = zfs(Kind::Mutate, &["create", &ds]);
+            }
+            Ok(())
+        },
+    );
+    rt.engine.register_static_module("zfs", module.into());
+}
+
+#[test]
+fn could_not_find_out_taken_for_absent_is_caught() {
+    let naive = Connector { register: naive_register, ..CONNECTOR };
+    let script = r#"zfs::ensure_dataset("tank/volume", #{});"#;
+    let report =
+        checked(script, &[("made", r#"{ "zfs": { "tank": {}, "tank/volume": {} } }"#)], naive);
+    let found = report.violations();
+    let caught =
+        |fault: &str, what: &str| found.iter().any(|v| v.contains(fault) && v.contains(what));
+    assert!(
+        caught("timeout", "went on to `zfs create tank/volume` after the read failed"),
+        "{found:#?}"
+    );
+    assert!(caught("permission denied", "went on to `zfs create tank/volume`"), "{found:#?}");
+    assert!(caught("timeout", "the script reported success"), "{found:#?}");
+    assert!(witness("naive.rhai", &report).contains("**BROKEN**"));
+}

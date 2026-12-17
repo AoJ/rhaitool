@@ -6,9 +6,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-rhaitool-core = { path = "../rhaitool-core" }
+rhaitool-core.workspace = true
+rhaitool-clock.workspace = true
+rhaitool-json.workspace = true
+rhaitool-zfs.workspace = true
 rustix = { version = "1", features = ["process"] }
 serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+rhai.workspace = true

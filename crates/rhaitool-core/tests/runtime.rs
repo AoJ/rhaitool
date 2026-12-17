@@ -1,18 +1,21 @@
 //! What the engine refuses, and when.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use rhaitool_core::connector::register_all;
-use rhaitool_core::effect::Shared;
-use rhaitool_core::error::Code;
-use rhaitool_core::mem::{MemBackend, World};
+use rhai::{Module, NativeCallContext};
+use rhaitool_core::connector::lift;
+use rhaitool_core::error::{Code, Error};
 use rhaitool_core::runtime::Runtime;
-use std::cell::RefCell;
-use std::rc::Rc;
 
+/// A connector with no effects: `t::answer()` must be used, `t::gone()` fails as not found.
 fn runtime() -> Runtime {
-    let backend: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), None)));
     let mut rt = Runtime::new();
-    register_all(&mut rt, &backend);
+    let mut module = Module::new();
+    module.set_native_fn("answer", || Ok(true));
+    module.set_native_fn("gone", |ctx: NativeCallContext| {
+        lift::<()>(&ctx, Err(Error::new(Code::NotFound, "t: it is gone")))
+    });
+    rt.engine.register_static_module("t", module.into());
+    rt.must_use("t::answer");
     rt.engine.on_print(|_| {});
     rt
 }
@@ -42,26 +45,21 @@ fn code_of(source: &str) -> Code {
 #[test]
 fn every_failure_has_its_code() {
     assert_eq!(code_of("let a = b;"), Code::Compile);
-    assert_eq!(code_of("zfs::nope();"), Code::Compile);
+    assert_eq!(code_of("t::nope();"), Code::Compile);
     assert_eq!(code_of("throw \"stop\";"), Code::Script);
     assert_eq!(code_of("let m = #{}; print(m.a);"), Code::Script);
     assert_eq!(code_of("fn f() { throw \"inner\"; } f();"), Code::Script);
-    assert_eq!(code_of("zfs::ensure_dataset(\"-r\", #{});"), Code::InvalidArgument);
-    assert_eq!(code_of("let c = json::read(\"/nothing\");"), Code::NotFound);
-    assert_eq!(code_of("zfs::ensure_dataset(\"tank/a\", #{});"), Code::NotFound);
-    assert_eq!(code_of("fn f() { zfs::ensure_dataset(\"tank/a\", #{}); } f();"), Code::NotFound);
+    assert_eq!(code_of("t::gone();"), Code::NotFound);
+    assert_eq!(code_of("fn f() { t::gone(); } f();"), Code::NotFound);
 }
 
 #[test]
 fn a_failure_says_where_in_the_script() {
     let rt = runtime();
-    let script = rt.compile("let a = 1;\n\n  zfs::ensure_dataset(\"tank/a\", #{});").unwrap();
+    let script = rt.compile("let a = 1;\n\n  t::gone();").unwrap();
     let error = rt.run(&script).unwrap_err();
     assert_eq!((error.site.line, error.code), (3, Code::NotFound));
-    assert_eq!(
-        error.to_string(),
-        "3:8: not_found: zfs create tank/a: its parent tank does not exist"
-    );
+    assert_eq!(error.to_string(), "3:6: not_found: t: it is gone");
 }
 
 #[test]
@@ -93,8 +91,8 @@ fn constructs_that_hide_failures_or_calls_do_not_compile() {
 #[test]
 fn unknown_function_in_a_branch_not_taken_is_a_compile_error() {
     assert!(compile_error("if false { nope(1) }").contains("no function nope with 1 argument"));
-    assert!(compile_error("if false { zfs::nope(1) }").contains("no function zfs::nope"));
-    assert!(compile_error("if false { zfs::exists() }").contains("zfs::exists with 0 argument"));
+    assert!(compile_error("if false { t::nope(1) }").contains("no function t::nope"));
+    assert!(compile_error("if false { t::answer(1) }").contains("t::answer with 1 argument"));
     assert!(compile_error("if false { let a = [1]; a.nope() }").contains("no function nope"));
 }
 
@@ -107,14 +105,11 @@ fn the_real_clock_and_sleep_are_not_there() {
 
 #[test]
 fn a_discarded_answer_is_a_compile_error() {
-    for (source, name) in [
-        ("zfs::exists(\"tank\");", "zfs::exists"),
-        ("json::read(\"/x\");", "json::read"),
-        ("clock::unix();", "clock::unix"),
-    ] {
-        let why = compile_error(source);
-        assert!(why.contains(&format!("the answer of {name} is discarded")), "{why}");
-    }
+    let why = compile_error("t::answer();");
+    assert!(why.contains("the answer of t::answer is discarded"), "{why}");
+    let why = compile_error("fn f() { t::answer(); } f();");
+    assert!(why.contains("the answer of t::answer is discarded"), "{why}");
+    run("let a = t::answer(); if !a { throw \"no\"; }").unwrap();
 }
 
 #[test]
@@ -153,21 +148,4 @@ fn ordinary_scripts_still_work() {
 fn a_runaway_script_is_stopped() {
     let why = run("let s = 0; for i in 0..100000000 { s += i; }").unwrap_err();
     assert!(why.contains("Too many operations"), "{why}");
-}
-
-#[test]
-fn names_and_values_zfs_could_misread_are_refused() {
-    for source in [
-        "zfs::ensure_dataset(\"-r\", #{});",
-        "zfs::ensure_dataset(\"tank//a\", #{});",
-        "zfs::ensure_dataset(\"tank/a b\", #{});",
-        "zfs::ensure_dataset(\"tank/a\", #{ quota: \"1.5G\" });",
-        "zfs::ensure_dataset(\"tank/a\", #{ quota: 5 });",
-        "let v = zfs::get(\"tank\", \"-o\");",
-        "zfs::ensure_property(\"tank\", \"quota\", \"\");",
-        "zfs::ensure_property(\"tank\", \"quota\", \"1GB\");",
-    ] {
-        let why = run(source).unwrap_err();
-        assert!(why.contains("is not"), "{source}: {why}");
-    }
 }

@@ -13,6 +13,11 @@
       ];
       forAll = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      connectors = lib.attrNames (
+        lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./connectors)
+      );
+      vmTested = lib.filter (name: builtins.pathExists ./connectors/${name}/tests/vm.nix) connectors;
+
       rhaitoolFor =
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
@@ -24,7 +29,9 @@
               ./Cargo.toml
               ./Cargo.lock
               ./rustfmt.toml
+              ./clippy.toml
               ./crates
+              ./connectors
               ./examples
             ];
           };
@@ -98,12 +105,17 @@
             ];
           };
         }
-        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-          zfs-vm = import ./nix/zfs-vm.nix {
-            inherit pkgs;
-            rhaitool = rhaitoolFor pkgs;
-          };
-        }
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
+          lib.genAttrs' vmTested (
+            name:
+            lib.nameValuePair "${name}-vm" (
+              import ./connectors/${name}/tests/vm.nix {
+                inherit pkgs;
+                rhaitool = rhaitoolFor pkgs;
+              }
+            )
+          )
+        )
       );
 
       devShells = forAll (pkgs: {
