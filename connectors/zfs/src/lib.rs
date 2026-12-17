@@ -29,7 +29,7 @@ pub type Datasets = BTreeMap<String, Properties>;
 pub const CONNECTOR: Connector = Connector {
     name: NAME,
     register,
-    model: Some(Model { program: NAME, answer: model::answer }),
+    model: Some(Model { program: NAME, answer: model::answer, partial: None }),
     verify: Some(verify::steps),
 };
 
@@ -139,7 +139,11 @@ pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error
         args.extend(["-o", assignment.as_str()]);
     }
     args.push(ds);
-    mutate(cx, &what, &args)
+    let finish = || match exists(cx, ds)? {
+        true => props.iter().try_for_each(|(prop, want)| ensure_property(cx, ds, prop, want)),
+        false => Err(missing(&what, "the dataset is not there")),
+    };
+    mutate(cx, &what, &args, finish)
 }
 
 /// The property has this value; `zfs set` runs only when it does not. Setting a mountpoint to the
@@ -151,15 +155,37 @@ pub fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), 
         return Ok(());
     }
     let assignment = format!("{prop}={want}");
-    mutate(cx, &format!("zfs set {assignment} {ds}"), &["set", &assignment, ds])
+    let what = format!("zfs set {assignment} {ds}");
+    let finish = || {
+        let now = get(cx, ds, prop)?;
+        match canonical(prop, want)? == now {
+            true => Ok(()),
+            false => Err(Error::new(Code::Refused, format!("{prop} is {now}"))),
+        }
+    };
+    mutate(cx, &what, &["set", &assignment, ds], finish)
 }
 
-fn mutate(cx: &Cx, what: &str, args: &[&str]) -> Result<(), Error> {
-    let out = zfs(cx, Kind::Mutate, false, args)?;
-    match out.status {
-        0 => Ok(()),
-        _ => Err(refused(what, &out)),
-    }
+/// A mutating command whose success is taken at its word. When it does not succeed, it may still
+/// have done all or part of its work (zfs creates a dataset and then fails to mount it), so
+/// `finish` reads what it left and completes it or fails. Its failure is reported with the
+/// command's own, whose code stands: a timeout stays a timeout. An interrupted run stops at once.
+fn mutate(
+    cx: &Cx,
+    what: &str,
+    args: &[&str],
+    finish: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let failed = match zfs(cx, Kind::Mutate, false, args) {
+        Ok(out) if out.status == 0 => return Ok(()),
+        Ok(out) => refused(what, &out),
+        Err(error) if error.code == Code::Interrupted => return Err(error),
+        Err(error) => error,
+    };
+    finish().map_err(|after| {
+        let message = format!("{}; read again: {}", failed.message, after.message);
+        Error::new(failed.code, message)
+    })
 }
 
 fn zfs(cx: &Cx, kind: Kind, parses_output: bool, args: &[&str]) -> Result<Output, Error> {

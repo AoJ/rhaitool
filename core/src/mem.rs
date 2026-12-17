@@ -1,7 +1,7 @@
 //! The backend that touches nothing: every call is answered from a model of the world, recorded,
 //! and optionally replaced by a generated fault.
 
-use crate::connector::Model;
+use crate::connector::{Answer, Model};
 use crate::effect::{Backend, Call, Failure, Fault, Op, Output};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -50,6 +50,8 @@ where
 pub struct Entry {
     pub call: Call,
     pub fault: Option<Fault>,
+    /// Whether the model has a partial effect for this call in the state it met.
+    pub can_be_partial: bool,
 }
 
 #[derive(Debug)]
@@ -92,10 +94,18 @@ impl MemBackend {
     }
 
     fn exec(&mut self, argv: &[String]) -> Option<Result<Option<Output>, String>> {
+        self.with_model(argv, |model| model.answer)
+    }
+
+    fn with_model(
+        &mut self,
+        argv: &[String],
+        pick: impl FnOnce(&Model) -> Answer,
+    ) -> Option<Result<Option<Output>, String>> {
         let (program, args) = argv.split_first()?;
-        let model = self.models.get(program.as_str())?;
+        let answer = pick(self.models.get(program.as_str())?);
         let mut state = self.world.programs.remove(program).unwrap_or(Value::Null);
-        let answer = (model.answer)(&mut state, args);
+        let answer = answer(&mut state, args);
         if !state.is_null() {
             self.world.programs.insert(program.clone(), state);
         }
@@ -103,18 +113,56 @@ impl MemBackend {
     }
 }
 
+impl MemBackend {
+    fn argv(call: &Call) -> Option<&[String]> {
+        match &call.op {
+            Op::Exec { argv } => Some(argv),
+            _ => None,
+        }
+    }
+
+    fn can_be_partial(&self, call: &Call) -> bool {
+        let Some((program, args)) = Self::argv(call).and_then(<[String]>::split_first) else {
+            return false;
+        };
+        let Some(partial) = self.models.get(program.as_str()).and_then(|model| model.partial)
+        else {
+            return false;
+        };
+        let mut state = self.world.programs.get(program).cloned().unwrap_or(Value::Null);
+        matches!(partial(&mut state, args), Ok(Some(_)))
+    }
+
+    fn partly(&mut self, call: &Call) {
+        let Some(argv) = Self::argv(call).map(<[String]>::to_vec) else {
+            return;
+        };
+        let applied = self.with_model(&argv, |model| model.partial.unwrap_or(model.answer));
+        if !matches!(applied, Some(Ok(Some(_)))) {
+            self.unsupported.push(format!("no partial effect for `{call}`"));
+        }
+    }
+}
+
 impl Backend for MemBackend {
     fn call(&mut self, call: &Call) -> Result<Output, Failure> {
         let index = self.trace.len();
         let fault = self.inject.filter(|(at, _)| *at == index).map(|(_, fault)| fault);
-        self.trace.push(Entry { call: call.clone(), fault });
+        let can_be_partial = fault.is_none() && self.can_be_partial(call);
+        self.trace.push(Entry { call: call.clone(), fault, can_be_partial });
+        let Some(fault) = fault else {
+            return self.model(call);
+        };
         match fault {
-            Some(Fault::Timeout) => {
-                self.world.clock += call.deadline.as_secs();
-                Err(Failure::Timeout)
+            Fault::PartlyApplied => self.partly(call),
+            applied if applied.applies_the_call() => {
+                let _answer_replaced_by_the_fault = self.model(call);
             }
-            Some(fault) => fault.answer(call),
-            None => self.model(call),
+            _ => {}
         }
+        if matches!(fault, Fault::Timeout | Fault::AppliedThenTimeout) {
+            self.world.clock += call.deadline.as_secs();
+        }
+        fault.answer(call)
     }
 }

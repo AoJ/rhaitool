@@ -36,6 +36,10 @@ pub struct Model {
     /// `argv[0]` of the commands it answers, and the key of its state in a world.
     pub program: &'static str,
     pub answer: Answer,
+    /// The effect of a mutating command that stopped part way, where the program has one: what
+    /// is left behind when it fails after doing some of what it was asked. `Ok(None)` for a
+    /// command that is all or nothing.
+    pub partial: Option<Answer>,
 }
 
 /// The answer to `program args…` from the program's state, which `Null` is when the world has

@@ -119,10 +119,13 @@ pub enum Fault {
     UnexpectedStatus,
     Failure,
     Interrupted,
+    AppliedThenFailed,
+    AppliedThenTimeout,
+    PartlyApplied,
 }
 
 impl Fault {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::PermissionDenied,
         Self::EmptyOutput,
         Self::GarbledOutput,
@@ -130,6 +133,9 @@ impl Fault {
         Self::UnexpectedStatus,
         Self::Failure,
         Self::Interrupted,
+        Self::AppliedThenFailed,
+        Self::AppliedThenTimeout,
+        Self::PartlyApplied,
     ];
 
     pub fn name(self) -> &'static str {
@@ -141,7 +147,15 @@ impl Fault {
             Self::UnexpectedStatus => "unexpected status",
             Self::Failure => "failure",
             Self::Interrupted => "interrupted",
+            Self::AppliedThenFailed => "applied, then failed",
+            Self::AppliedThenTimeout => "applied, then timed out",
+            Self::PartlyApplied => "partly applied",
         }
+    }
+
+    /// Whether the call took effect, wholly or in part, before the fault.
+    pub fn applies_the_call(self) -> bool {
+        matches!(self, Self::AppliedThenFailed | Self::AppliedThenTimeout | Self::PartlyApplied)
     }
 
     /// The code a script's failure must carry when this fault is what stopped it.
@@ -150,8 +164,8 @@ impl Fault {
         match self {
             Self::PermissionDenied => Code::Denied,
             Self::EmptyOutput | Self::GarbledOutput => Code::InvalidAnswer,
-            Self::Timeout => Code::Timeout,
-            Self::UnexpectedStatus => Code::Refused,
+            Self::Timeout | Self::AppliedThenTimeout => Code::Timeout,
+            Self::UnexpectedStatus | Self::AppliedThenFailed | Self::PartlyApplied => Code::Refused,
             Self::Failure if exec => Code::Refused,
             Self::Failure => Code::Failed,
             Self::Interrupted => Code::Interrupted,
@@ -164,11 +178,17 @@ impl Fault {
             (Op::Clock, _) => false,
             (_, Self::EmptyOutput | Self::GarbledOutput) => call.parses_output,
             (op, Self::UnexpectedStatus) => matches!(op, Op::Exec { .. }),
+            (op, Self::AppliedThenFailed | Self::PartlyApplied) => {
+                call.kind == Kind::Mutate && matches!(op, Op::Exec { .. })
+            }
+            (_, Self::AppliedThenTimeout) => call.kind == Kind::Mutate,
             _ => true,
         }
     }
 
-    /// What the world answers instead of running the call. The call itself has no effect.
+    /// What the world answers instead of the call's own answer. A fault that
+    /// [applies the call](Self::applies_the_call) leaves the effect to the backend, which makes
+    /// it before answering this.
     pub fn answer(self, call: &Call) -> Result<Output, Failure> {
         let exec = matches!(call.op, Op::Exec { .. });
         match self {
@@ -176,8 +196,9 @@ impl Fault {
             Self::PermissionDenied => Err(Failure::PermissionDenied),
             Self::EmptyOutput => Ok(Output::ok("")),
             Self::GarbledOutput => Ok(Output::ok(b"\xff\xfe\x00garbled\n\n\x1b[0m".to_vec())),
-            Self::Timeout => Err(Failure::Timeout),
+            Self::Timeout | Self::AppliedThenTimeout => Err(Failure::Timeout),
             Self::UnexpectedStatus => Ok(Output::failed(42, "")),
+            Self::AppliedThenFailed | Self::PartlyApplied => Ok(Output::failed(1, "")),
             Self::Failure if exec => Ok(Output::failed(1, "")),
             Self::Failure => Err(Failure::Other("input/output error".into())),
             Self::Interrupted => Err(Failure::Interrupted),

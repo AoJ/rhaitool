@@ -141,7 +141,11 @@ impl Checker<'_> {
 
         for (index, entry) in clean.trace.iter().enumerate() {
             let mut faults = Vec::new();
-            for fault in Fault::ALL.into_iter().filter(|fault| fault.applies_to(&entry.call)) {
+            let applies = |fault: &Fault| {
+                fault.applies_to(&entry.call)
+                    && (*fault != Fault::PartlyApplied || entry.can_be_partial)
+            };
+            for fault in Fault::ALL.into_iter().filter(applies) {
                 let faulted = self.run(world, Some((index, fault)));
                 let recovered = self.run(&faulted.world, None);
                 faults
@@ -167,12 +171,25 @@ fn judge(
     if before.last().map(|entry| &entry.call) != Some(call) || before.len() != index + 1 {
         return Outcome { code, problems: vec!["the run is not deterministic".into()] };
     }
+    let verified = after
+        .iter()
+        .any(|entry| entry.call.kind == Kind::Read && entry.call.connector == call.connector);
     match code {
-        None => problems.push("the script reported success".into()),
+        None if !verified => {
+            problems.push("the script reported success without finding out what happened".into());
+        }
+        None if !faulted.world.same_state(&clean.world) => {
+            problems
+                .push("the script reported success, and the state is not the one wanted".into());
+        }
+        None => {}
         Some(code) if code != fault.code(call) => {
             problems.push(format!("reported as {code}, which a {} is not", fault.name()));
         }
         Some(_) => {}
+    }
+    if let (Fault::Interrupted, Some(next)) = (fault, after.first()) {
+        problems.push(format!("went on to `{}` after being interrupted", next.call));
     }
     let mutation = after.iter().find(|entry| entry.call.kind == Kind::Mutate);
     if let (Kind::Read, Some(mutation)) = (call.kind, mutation) {

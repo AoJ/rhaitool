@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 const BROKEN: &str = "**BROKEN**";
 const NOT_APPLICABLE: &str = "–";
+const RECOVERED: &str = "recovered";
 
 pub fn witness(script: &str, report: &Report) -> String {
     let mut out = String::new();
@@ -59,8 +60,14 @@ pub fn witness(script: &str, report: &Report) -> String {
         "A code: with that fault in place of the call's answer, the script failed with that code, \
          which is the code the fault calls for; it made no mutating call after a failed read; \
          and the next run without faults succeeded and ended in the same state as a run that \
-         never saw the fault. `{BROKEN}`: one of these did not hold, see Violations. \
-         `{NOT_APPLICABLE}`: the fault does not apply to the call."
+         never saw the fault. `{RECOVERED}`: the script succeeded in spite of the fault, after \
+         reading again what the call left behind, in the state a run without the fault ends in. \
+         `{BROKEN}`: one of these did not hold, see Violations. `{NOT_APPLICABLE}`: the fault \
+         does not apply to the call. A fault that applies to no call of a world has no column.\n\n\
+         Faults: the call does not run and the answer is permission denied, empty output, \
+         garbled output, a timeout, an unexpected exit status, a failure, or the script being \
+         interrupted; or the call takes effect and then fails or times out; or it takes part of \
+         its effect and fails, where the program's model has a partial effect."
     );
     out
 }
@@ -85,17 +92,21 @@ fn world_section(out: &mut String, world: &WorldReport) {
         let _ = writeln!(out, "| {connector} | {kind} | {count} |");
     }
 
-    let names: Vec<&str> = Fault::ALL.iter().map(|fault| fault.name()).collect();
+    let used =
+        |fault: &&Fault| world.calls.iter().any(|c| c.faults.iter().any(|(f, _)| f == *fault));
+    let faults: Vec<&Fault> = Fault::ALL.iter().filter(used).collect();
+    let names: Vec<&str> = faults.iter().map(|fault| fault.name()).collect();
     let _ = writeln!(out, "\n| # | line | kind | call | {} |", names.join(" | "));
     let _ = writeln!(out, "|---|---|---|---|{}", "---|".repeat(names.len()));
     for (number, call) in world.calls.iter().enumerate() {
-        let cells: Vec<&str> = Fault::ALL
+        let cells: Vec<&str> = faults
             .iter()
-            .map(|fault| match call.faults.iter().find(|(applied, _)| applied == fault) {
+            .map(|fault| match call.faults.iter().find(|(applied, _)| applied == *fault) {
                 None => NOT_APPLICABLE,
                 Some((_, Outcome { code: Some(code), problems })) if problems.is_empty() => {
                     code.as_str()
                 }
+                Some((_, Outcome { code: None, problems })) if problems.is_empty() => RECOVERED,
                 Some(_) => BROKEN,
             })
             .collect();

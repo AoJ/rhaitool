@@ -5,7 +5,7 @@
 use rhai::{EvalAltResult, ImmutableString, Map, Module, NativeCallContext};
 use rhaitool_core::check::{Report, check};
 use rhaitool_core::connector::{Connector, Cx, runtime};
-use rhaitool_core::effect::{Kind, Op, Shared, Site};
+use rhaitool_core::effect::{Fault, Kind, Op, Shared, Site};
 use rhaitool_core::error::Error;
 use rhaitool_core::mem::{MemBackend, World};
 use rhaitool_core::report::witness;
@@ -156,4 +156,48 @@ fn could_not_find_out_taken_for_absent_is_caught() {
     assert!(caught("permission denied", "went on to `zfs create tank/volume`"), "{found:#?}");
     assert!(caught("timeout", "the script reported success"), "{found:#?}");
     assert!(witness("naive.rhai", &report).contains("**BROKEN**"));
+}
+
+#[test]
+fn a_command_that_took_effect_and_then_failed_is_read_back_and_finished() {
+    let report = checked(DATASETS, &[("empty pool", r#"{ "zfs": { "tank": {} } }"#)], CONNECTOR);
+    let mut mutations = 0;
+    for call in report.worlds.iter().flat_map(|world| &world.calls) {
+        for (fault, outcome) in &call.faults {
+            if fault.applies_the_call() {
+                mutations += 1;
+                assert!(
+                    outcome.code.is_none() && outcome.problems.is_empty(),
+                    "{}: {fault:?}: {outcome:?}",
+                    call.call
+                );
+            }
+        }
+    }
+    assert_eq!(
+        mutations, 8,
+        "four mutating calls, each applied then failed and applied then timed out"
+    );
+}
+
+#[test]
+fn a_command_that_did_not_take_effect_keeps_its_code() {
+    let report = checked(
+        r#"zfs::ensure_property("tank", "quota", "1G");"#,
+        &[("tank", r#"{ "zfs": { "tank": {} } }"#)],
+        CONNECTOR,
+    );
+    let set = report
+        .worlds
+        .iter()
+        .flat_map(|w| &w.calls)
+        .find(|c| c.call.kind == Kind::Mutate)
+        .expect("a set");
+    let code = |wanted: Fault| {
+        set.faults.iter().find(|(fault, _)| *fault == wanted).and_then(|(_, outcome)| outcome.code)
+    };
+    assert_eq!(code(Fault::Timeout).map(|c| c.as_str()), Some("timeout"));
+    assert_eq!(code(Fault::UnexpectedStatus).map(|c| c.as_str()), Some("refused"));
+    assert_eq!(code(Fault::AppliedThenTimeout), None, "recovered");
+    assert!(report.passed(), "{:#?}", report.violations());
 }
