@@ -18,7 +18,7 @@ pub struct Connector {
     /// The in-memory program the generated runs talk to; `None` for a connector that runs none.
     pub model: Option<Model>,
     /// The commands that hold the model to the real program, for a target such as a pool.
-    pub conformance: Option<fn(&str) -> Conformance>,
+    pub verify: Option<fn(&str) -> Verification>,
 }
 
 /// A runtime with these connectors, all talking to the one backend.
@@ -43,7 +43,7 @@ pub struct Model {
 pub type Answer = fn(&mut Value, &[String]) -> Result<Option<Output>, String>;
 
 #[derive(Clone, Debug)]
-pub struct Conformance {
+pub struct Verification {
     /// The model's state that matches the real program before the first step.
     pub state: Value,
     /// Arguments after the program's name, in order.

@@ -23,7 +23,7 @@ for volume in config.volumes {
 }
 ```
 
-What `check` did with that script is in [`examples/volumes.witness.md`](examples/volumes.witness.md).
+What `check` did with that script is in [`examples/zfs_volumes.witness.md`](examples/zfs_volumes.witness.md).
 How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
 
 ## Use
@@ -31,7 +31,7 @@ How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
 ```
 rhaitool run [-v] <script>
 rhaitool check <script> --world <world.json>...     the witness on stdout
-rhaitool conformance <connector> <target>           a model against the real tool, e.g. zfs on a pool
+rhaitool verify <connector> <target>           a model against the real tool, e.g. zfs on a pool
 ```
 
 `nix develop` is the shell, `nix flake check` the gate. `lib.buildScript` turns a script into a
@@ -41,16 +41,16 @@ program whose build fails when `check` does, with the witness beside it.
 
 | path | what it is |
 |---|---|
-| `crates/rhaitool-core/src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
-| `crates/rhaitool-core/src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
-| `crates/rhaitool-core/src/connector.rs` | what a connector hands the rest: its functions, its model, its conformance steps |
-| `crates/rhaitool-core/src/mem.rs` | the world: answers from models, records every call, injects one fault |
-| `crates/rhaitool-core/src/check.rs` | the generated runs and the properties they are held to |
-| `crates/rhaitool-core/src/conformance.rs` | a model compared with the real tool, step by step |
-| `crates/rhaitool-core/src/report.rs` | the witness |
-| `crates/rhaitool/src/real.rs` | the backend that touches the machine |
-| `crates/rhaitool/src/lib.rs` | the connectors the binary is built with |
-| `connectors/<name>/` | one crate per tool, with its model, conformance steps, Rust tests and VM test |
+| `core/src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
+| `core/src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
+| `core/src/connector.rs` | what a connector hands the rest: its functions, its model, its verify steps |
+| `core/src/mem.rs` | the world: answers from models, records every call, injects one fault |
+| `core/src/check.rs` | the generated runs and the properties they are held to |
+| `core/src/verify.rs` | a model compared with the real tool, step by step |
+| `core/src/report.rs` | the witness |
+| `cli/src/real.rs` | the backend that touches the machine |
+| `cli/src/lib.rs` | the connectors the binary is built with |
+| `connectors/<name>/` | one crate per tool, with its model, verify steps, Rust tests and VM test |
 | `examples/` | scripts that use several connectors, their worlds and witnesses |
 
 ## What `check` does
@@ -79,7 +79,7 @@ or the build fails naming the line.
 Every failure has one shape: a code and a message, with the script position where it surfaced.
 
 ```
-volumes.rhai:3:6: not_found: zfs create tank/volume: its parent tank does not exist
+zfs_volumes.rhai:3:6: not_found: zfs create tank/volume: its parent tank does not exist
 ```
 
 | code | when |

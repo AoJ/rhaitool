@@ -1,5 +1,5 @@
 # Every crate reaches the machine through `effect::Backend` and nothing else; the one that is the
-# backend, crates/rhaitool, has its own clippy.toml.
+# backend, cli, has its own clippy.toml.
 disallowed-types = [
   { path = "std::process::Command", reason = "the real backend forks, in the rhaitool crate" },
   { path = "std::fs::File", reason = "the real backend reads files" },

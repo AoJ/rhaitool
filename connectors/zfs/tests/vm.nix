@@ -18,9 +18,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("zpool create tank /dev/vdb")
 
     with subtest("the model answers as zfs does"):
-        status, table = machine.execute("rhaitool conformance zfs tank 2>&1")
+        status, table = machine.execute("rhaitool verify zfs tank 2>&1")
         print(table)
-        machine.succeed("zfs destroy -r tank/conformance")
+        machine.succeed("zfs destroy -r tank/verify")
 
     with subtest("what zfs says to a user who may not"):
         for command in [

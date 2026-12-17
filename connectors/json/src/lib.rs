@@ -10,7 +10,7 @@ use std::time::Duration;
 const NAME: &str = "json";
 const DEADLINE: Duration = Duration::from_secs(10);
 
-pub const CONNECTOR: Connector = Connector { name: NAME, register, model: None, conformance: None };
+pub const CONNECTOR: Connector = Connector { name: NAME, register, model: None, verify: None };
 
 fn register(rt: &mut Runtime, backend: &Shared) {
     let mut module = Module::new();

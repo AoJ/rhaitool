@@ -6,10 +6,10 @@ use rhaitool_core::check::{Report, check};
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
 
-const VOLUMES: &str = include_str!("../../../examples/volumes.rhai");
-const EXISTING: &str = include_str!("../../../examples/volumes.world.json");
-const FRESH: &str = include_str!("../../../examples/volumes.fresh.world.json");
-const WITNESS: &str = include_str!("../../../examples/volumes.witness.md");
+const VOLUMES: &str = include_str!("../../examples/zfs_volumes.rhai");
+const EXISTING: &str = include_str!("../../examples/zfs_volumes.world.json");
+const FRESH: &str = include_str!("../../examples/zfs_volumes.fresh.world.json");
+const WITNESS: &str = include_str!("../../examples/zfs_volumes.witness.md");
 
 fn worlds(named: &[(&str, &str)]) -> Vec<(String, World)> {
     let parse = |json: &str| serde_json::from_str(json).expect("world");
@@ -17,7 +17,7 @@ fn worlds(named: &[(&str, &str)]) -> Vec<(String, World)> {
 }
 
 fn example() -> Report {
-    let both = [("volumes.world.json", EXISTING), ("volumes.fresh.world.json", FRESH)];
+    let both = [("zfs_volumes.world.json", EXISTING), ("zfs_volumes.fresh.world.json", FRESH)];
     check(VOLUMES, &worlds(&both), &CONNECTORS).expect("compiles")
 }
 
@@ -31,10 +31,10 @@ fn the_example_holds_under_every_generated_fault() {
 /// Run with `UPDATE_WITNESS=1` to see the report this expects on stderr.
 #[test]
 fn the_witness_of_the_example_is_the_committed_one() {
-    let produced = witness("volumes.rhai", &example());
+    let produced = witness("zfs_volumes.rhai", &example());
     assert!(
         produced == WITNESS,
-        "examples/volumes.witness.md is stale; the report now is:\n{produced}"
+        "examples/zfs_volumes.witness.md is stale; the report now is:\n{produced}"
     );
 }
 
@@ -48,7 +48,7 @@ fn a_branch_no_world_reaches_is_reported() {
     let report = check(VOLUMES, &worlds(&[("no quota", no_quota)]), &CONNECTORS).unwrap();
     assert!(report.violations().is_empty(), "{:#?}", report.violations());
     assert!(report.uncovered.iter().any(|(site, _)| site.line == 10), "{:#?}", report.uncovered);
-    assert!(witness("volumes.rhai", &report).contains("## Not executed by any run"));
+    assert!(witness("zfs_volumes.rhai", &report).contains("## Not executed by any run"));
 }
 
 #[test]

@@ -3,12 +3,12 @@
 use rhaitool::CONNECTORS;
 use rhaitool::real::RealBackend;
 use rhaitool_core::check::check;
-use rhaitool_core::conformance::compare;
 use rhaitool_core::connector::runtime;
 use rhaitool_core::effect::Shared;
 use rhaitool_core::error::Error;
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
+use rhaitool_core::verify::compare;
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 const USAGE: &str = "usage: rhaitool run [-v] <script>
        rhaitool check <script> --world <world.json>...
-       rhaitool conformance <connector> <target>";
+       rhaitool verify <connector> <target>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         ["run", "-v", script] => run_script(script, true),
         ["run", script] => run_script(script, false),
         ["check", script, worlds @ ..] if !worlds.is_empty() => check_script(script, worlds),
-        ["conformance", connector, target] => conformance(connector, target),
+        ["verify", connector, target] => verify(connector, target),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -46,7 +46,7 @@ fn name_of(path: &str) -> String {
     name.unwrap_or(path).to_string()
 }
 
-/// `volumes.rhai:3:6: timeout: zfs list -H -o name tank: timed out`
+/// `zfs_volumes.rhai:3:6: timeout: zfs list -H -o name tank: timed out`
 fn located(path: &str, error: &Error) -> String {
     match error.site.line {
         0 => format!("{path}: {error}"),
@@ -90,10 +90,10 @@ fn check_script(path: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn conformance(name: &str, target: &str) -> Result<(), String> {
+fn verify(name: &str, target: &str) -> Result<(), String> {
     let connector = CONNECTORS.iter().find(|connector| connector.name == name);
     let connector = connector.ok_or_else(|| format!("no connector {name}"))?;
-    let (Some(model), Some(steps)) = (connector.model, connector.conformance) else {
+    let (Some(model), Some(steps)) = (connector.model, connector.verify) else {
         return Err(format!("the {name} connector has no model to hold to the real program"));
     };
     let (table, wrong) = compare(&mut RealBackend::default(), model, steps(target));

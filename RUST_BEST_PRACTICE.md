@@ -13,20 +13,20 @@ The crate split is the architecture:
 
 | crate | may | may not |
 |---|---|---|
-| `crates/rhaitool-core` | engine, effect boundary, what a connector is, in-memory world, checks, conformance comparison, report | know any tool; fork, open a file, read the clock or the environment, sleep |
-| `connectors/<name>` (`rhaitool-<name>`) | one tool: its script functions, its model, its conformance steps, its tests | use another connector; fork, open a file, read the clock or the environment, sleep |
-| `crates/rhaitool` | the real backend, the command line, the list of connectors it is built with | hold logic a check should cover |
+| `core` | engine, effect boundary, what a connector is, in-memory world, checks, verify comparison, report | know any tool; fork, open a file, read the clock or the environment, sleep |
+| `connectors/<name>` (`rhaitool-<name>`) | one tool: its script functions, its model, its verify steps, its tests | use another connector; fork, open a file, read the clock or the environment, sleep |
+| `cli` | the real backend, the command line, the list of connectors it is built with | hold logic a check should cover |
 
 A connector is a crate, not a module, because the compiler then holds the boundary: it sees only
 the core's public API, never another connector's insides, and it declares its own dependencies.
 `cargo test -p rhaitool-zfs` tests one connector, and at a hundred of them they build in parallel
 and only the changed one rebuilds. The cost is a ten-line `Cargo.toml` and one line in
-`crates/rhaitool/src/lib.rs`.
+`cli/src/lib.rs`.
 
 The root `clippy.toml` lists `std::process::Command`, `std::fs`, `SystemTime::now`,
 `Instant::now`, `std::env::var` and `thread::sleep` as disallowed. Clippy takes the nearest
 `clippy.toml` above a crate, so every crate, a new connector included, is pure by default; only
-`crates/rhaitool` has its own, empty one. `unsafe_code = "forbid"` holds for the whole workspace.
+`cli` has its own, empty one. `unsafe_code = "forbid"` holds for the whole workspace.
 
 Version, edition and licence are set once in `[workspace.package]`; dependencies, the crates of
 this workspace among them, once in `[workspace.dependencies]`.
@@ -69,20 +69,20 @@ where it runs.
 | layer | where | what it is for |
 |---|---|---|
 | unit | `#[cfg(test)]` beside the code | pure helpers, with a pair at every edge (`15E` fits, `16E` does not) |
-| engine | `crates/rhaitool-core/tests/runtime.rs` | everything the engine refuses, one test per refusal, with a connector that has no effects |
+| engine | `core/tests/runtime.rs` | everything the engine refuses, one test per refusal, with a connector that has no effects |
 | connector | `connectors/<name>/tests/<name>.rs` | what it refuses and reports, its script under the generated runs, and a broken variant of it that a property catches |
-| examples | `crates/rhaitool/tests/examples.rs` | every example under the generated runs, against the connectors the binary is built with |
+| examples | `cli/tests/examples.rs` | every example under the generated runs, against the connectors the binary is built with |
 | witness | `examples/*.witness.md` | the report of each example, compared byte for byte |
-| real backend | `crates/rhaitool/tests/real.rs` | real processes: deadline, process group, held-open output, locale |
-| conformance | `connectors/<name>/tests/vm.nix` | the model's answers against the real tool's, and the connector's script run for real |
+| real backend | `cli/tests/real.rs` | real processes: deadline, process group, held-open output, locale |
+| verify | `connectors/<name>/tests/vm.nix` | the model's answers against the real tool's, and the connector's script run for real |
 
 Rules:
 
 - **A check that cannot fail is not a check.** Every property `check` holds a script to has a test
   with a script or a connector that breaks it.
-- **A connector is not done without conformance.** Its model is compared with the real tool in a
+- **A connector is not done without verify.** Its model is compared with the real tool in a
   VM, reply for reply, including the error replies its logic depends on.
-- **The witness is regenerated, never edited.** `rhaitool check … > examples/volumes.witness.md`,
+- **The witness is regenerated, never edited.** `rhaitool check … > examples/zfs_volumes.witness.md`,
   and the diff is reviewed.
 
 Open, in the order they look worth it:
@@ -124,16 +124,16 @@ A connector is a directory, and everything about it is in it:
 
 ```text
 connectors/<name>/
-  Cargo.toml          rhaitool-<name>; added to [workspace.dependencies] and crates/rhaitool
+  Cargo.toml          rhaitool-<name>; added to [workspace.dependencies] and cli
   src/lib.rs          pub const CONNECTOR, the script functions, argument validation
   src/model.rs        the in-memory tool; its state is the world's "<program>" key
-  src/conformance.rs  the commands that hold the model to the real tool
+  src/verify.rs  the commands that hold the model to the real tool
   tests/<name>.rs     the Rust tests
   tests/<script>.rhai the script the VM test runs, also checked by the Rust tests
   tests/vm.nix        the NixOS test against the real tool; the flake finds it by this name
 ```
 
-A connector that runs no program (`clock`, `json`) has no model, no conformance and no VM test:
+A connector that runs no program (`clock`, `json`) has no model, no verify and no VM test:
 its effects are ones the core's own backends answer.
 
 1. **"Could not find out" is never "is not there".** Only the one reply that means absence is
@@ -154,9 +154,9 @@ its effects are ones the core's own backends answer.
 8. **A failure is reported as what it was.** `check` compares the code a script failed with
    against the fault that was injected; a timeout reported as `refused` is a violation. Where the
    tool has no exit code for a case (zfs and "permission denied"), the connector classifies by the
-   message, and conformance pins the message.
+   message, and verify pins the message.
 9. **The tool runs in the C locale**, and a reply's text is matched only where its exit code does
-   not tell the cases apart. Conformance pins that text.
+   not tell the cases apart. Verification pins that text.
 
 ## 9. Left out of the playbook
 
@@ -173,11 +173,11 @@ its effects are ones the core's own backends answer.
 
 ```text
 [ ] nix flake check passes
-[ ] a new refusal of the engine has a test in crates/rhaitool-core/tests/runtime.rs
+[ ] a new refusal of the engine has a test in core/tests/runtime.rs
 [ ] a new property of check has a test that breaks it
 [ ] a new or changed connector function: validated arguments, declared calls, a code for every
-    failure, the model changed with it, steps added to conformance, VM test green
-[ ] a new connector: the directory as in section 8, listed in crates/rhaitool/src/lib.rs
+    failure, the model changed with it, steps added to verify, VM test green
+[ ] a new connector: the directory as in section 8, listed in cli/src/lib.rs
 [ ] the witness was regenerated and its diff read
 [ ] no new #[allow] without a reason; no new dependency without one in the commit message
 [ ] README and this file still describe what the code does

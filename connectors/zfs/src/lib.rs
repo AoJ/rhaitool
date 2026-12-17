@@ -4,8 +4,8 @@
 //! answers `false` only for the one reply that means the dataset is absent; every other reply is
 //! an error, and an error stops the script before it can act on a guess.
 
-mod conformance;
 mod model;
+mod verify;
 
 use rhai::{ImmutableString, Map, Module, NativeCallContext};
 use rhaitool_core::connector::{Connector, Cx, Model, lift};
@@ -30,7 +30,7 @@ pub const CONNECTOR: Connector = Connector {
     name: NAME,
     register,
     model: Some(Model { program: NAME, answer: model::answer }),
-    conformance: Some(conformance::steps),
+    verify: Some(verify::steps),
 };
 
 fn register(rt: &mut Runtime, backend: &Shared) {

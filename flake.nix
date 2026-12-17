@@ -96,12 +96,12 @@
         {
           rhaitool = rhaitoolFor pkgs;
           lint = lintFor pkgs;
-          example-volumes = buildScript pkgs {
-            name = "volumes";
-            script = ./examples/volumes.rhai;
+          example-zfs-volumes = buildScript pkgs {
+            name = "zfs_volumes";
+            script = ./examples/zfs_volumes.rhai;
             worlds = [
-              ./examples/volumes.world.json
-              ./examples/volumes.fresh.world.json
+              ./examples/zfs_volumes.world.json
+              ./examples/zfs_volumes.fresh.world.json
             ];
           };
         }

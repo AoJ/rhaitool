@@ -1,6 +1,6 @@
 //! A model against the real program: the same commands to both, answers compared exactly.
 
-use crate::connector::{Conformance, Model};
+use crate::connector::{Model, Verification};
 use crate::effect::{Backend, Call, Kind, Op, Output, Site};
 use std::fmt::Write;
 use std::time::Duration;
@@ -13,8 +13,8 @@ fn show(out: &Output) -> String {
 }
 
 /// The Markdown table of every step, and how many steps the model got wrong or could not answer.
-pub fn compare(real: &mut dyn Backend, model: Model, conformance: Conformance) -> (String, usize) {
-    let Conformance { mut state, steps } = conformance;
+pub fn compare(real: &mut dyn Backend, model: Model, verify: Verification) -> (String, usize) {
+    let Verification { mut state, steps } = verify;
     let mut table = String::from("| # | command | real | model | |\n|---|---|---|---|---|\n");
     let mut details = String::new();
     let mut wrong = 0;

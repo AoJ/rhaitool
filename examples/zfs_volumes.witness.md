@@ -1,4 +1,4 @@
-# Witness: volumes.rhai
+# Witness: zfs_volumes.rhai
 
 **PASS**
 
@@ -18,7 +18,7 @@
 | zfs | ensure_dataset | 3, 8 |
 | zfs | ensure_property | 10 |
 
-## volumes.world.json
+## zfs_volumes.world.json
 
 The run without faults succeeded, and a second run changed nothing.
 
@@ -42,7 +42,7 @@ The run without faults succeeded, and a second run changed nothing.
 | 10 | 8 | read | `zfs get -Hp -o value mountpoint tank/volume/scratch` | denied | invalid_answer | invalid_answer | timeout | refused | refused | interrupted |
 | 11 | 8 | mutate | `zfs set mountpoint=/srv/scratch tank/volume/scratch` | denied | – | – | timeout | refused | refused | interrupted |
 
-## volumes.fresh.world.json
+## zfs_volumes.fresh.world.json
 
 The run without faults succeeded, and a second run changed nothing.
 

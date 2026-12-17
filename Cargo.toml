@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "connectors/*"]
+members = ["core", "cli", "connectors/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -8,7 +8,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-rhaitool-core = { path = "crates/rhaitool-core" }
+rhaitool-core = { path = "core" }
 rhaitool-clock = { path = "connectors/clock" }
 rhaitool-json = { path = "connectors/json" }
 rhaitool-zfs = { path = "connectors/zfs" }

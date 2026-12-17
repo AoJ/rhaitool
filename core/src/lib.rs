@@ -6,10 +6,10 @@
 //! the world instead, which is what lets [`check`] replay a script under every generated failure.
 
 pub mod check;
-pub mod conformance;
 pub mod connector;
 pub mod effect;
 pub mod error;
 pub mod mem;
 pub mod report;
 pub mod runtime;
+pub mod verify;

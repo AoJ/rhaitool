@@ -1,14 +1,14 @@
-//! The commands that hold the model to zfs, run on a scratch pool that has no `conformance`
-//! dataset yet. They leave `<pool>/conformance` behind.
+//! The commands that hold the model to zfs, run on a scratch pool that has no `verify`
+//! dataset yet. They leave `<pool>/verify` behind.
 
-use rhaitool_core::connector::Conformance;
+use rhaitool_core::connector::Verification;
 use serde_json::json;
 
-pub fn steps(pool: &str) -> Conformance {
-    let a = format!("{pool}/conformance");
+pub fn steps(pool: &str) -> Verification {
+    let a = format!("{pool}/verify");
     let b = format!("{a}/child");
-    let orphan = format!("{pool}/conformance-missing/child");
-    let c = format!("{pool}/conformance-bogus");
+    let orphan = format!("{pool}/verify-missing/child");
+    let c = format!("{pool}/verify-bogus");
     let elsewhere = "rhaitool-no-such-pool/x".to_string();
     fn get<'a>(prop: &'a str, ds: &'a str) -> Vec<&'a str> {
         vec!["get", "-Hp", "-o", "value", prop, ds]
@@ -41,10 +41,10 @@ pub fn steps(pool: &str) -> Conformance {
         get("managed:volume", &a),
         vec!["create", &b],
         get("mountpoint", &b),
-        vec!["set", "mountpoint=/mnt/rhaitool-conformance", &a],
+        vec!["set", "mountpoint=/mnt/rhaitool-verify", &a],
         get("mountpoint", &a),
         get("mountpoint", &b),
-        vec!["set", "mountpoint=/mnt/rhaitool-conformance", &a],
+        vec!["set", "mountpoint=/mnt/rhaitool-verify", &a],
         vec!["set", "quota=bogus", &a],
         vec!["create", "-o", "quota=bogus", &c],
         list(&c),
@@ -54,7 +54,7 @@ pub fn steps(pool: &str) -> Conformance {
         get("quota", &elsewhere),
         vec!["set", "quota=1G", &elsewhere],
     ];
-    Conformance {
+    Verification {
         state: json!({ pool: {} }),
         steps: steps
             .into_iter()
