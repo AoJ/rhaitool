@@ -1,7 +1,61 @@
 # rhaitool
 
-Rhai scripts that change a system, and the evidence that they do it safely. An experiment: the
-`dev` branch is where it happens, and nothing here is stable.
+A restrictive runtime for system orchestration, which generates evidence of what it verified
+along the way. Scripts are written in Rhai and replace bash scripts that automate a system. An
+experiment: the `dev` branch is where it happens, and nothing here is stable.
+
+## Why
+
+Bash is explicit and reads well, and that is why automation is written in it. It is also very hard
+to write without mistakes, and nothing can enforce how it is written:
+
+- **It cannot be tested reliably.** A test feeds a command the output someone chose. It does not
+  feed the failures the command can really produce: an `ssh` exiting 255, empty output from `jq`,
+  a timeout, a partial write.
+- **A style guide is only a recommendation.** shellcheck and linters catch some constructs. Nothing
+  makes every call have a timeout, every answer be parsed safely, or an error in a subshell be
+  seen. Rules written down get broken sooner or later.
+- **One script runs as many processes.** Resource limits, SELinux rules and tracing are hard to
+  attach to it as one thing.
+
+The case that started this was a script in its second generation. It had been rewritten twice,
+reviewed many times and covered by tests, and its header stated its guarantees correctly. Its code
+broke them in three places, all with the same mistake: it treated "could not find out" as "is not
+there". A probe that timed out reported a device as blank, and the next command formatted it. No
+test that feeds chosen output can reach that, and shellcheck does not see it.
+
+Running bash in another interpreter was tried first, so that the same scripts could run under a
+test harness. One interpreter was wrong without saying so. The other could find a swallowed error
+but not prevent one from being written. What remains is to stop using a language whose mistakes
+cannot be prevented. That language is replaced, and the script's job stays the same. The
+measurements and the path to this point are in
+[AoJ/niximilate#20](https://github.com/AoJ/niximilate/issues/20).
+
+## In place of bash
+
+| in bash | here |
+|---|---|
+| `for x in $(cmd)` splits on spaces and expands globs | arrays and maps are values; a function answers with a list |
+| parsing `ls`, `awk`, `cut` | a connector parses a tool's text once and answers with typed values |
+| JSON through `jq` | `json::read` gives a map |
+| a missing `timeout` | every call has a deadline set by the host; a script cannot make a call without one |
+| `cmd \|\| true` | a failed call stops the script, and nothing can catch it |
+| `local x="$(cmd)"` loses the exit status | `let x = f();` stops at `f` when `f` fails |
+| an error inside a pipeline or a `$( )` | there is no shell, so there is no pipeline to hide it |
+| `set -e` ignored inside `if f`, `f && …` | a failure stops the script in every position |
+| `eval ssh`, `command ssh`, `xargs ssh`, `sh -c "$cmd"` | a process starts only through a connector, as an argv, with no shell |
+| any command can touch anything | a script reaches the system only through registered functions |
+| exit 124 or 255 read as "not there" | `not_found`, `timeout`, `denied` and `invalid_answer` are different codes |
+| a typo `$mountpiont` expands to nothing | an unknown variable does not compile; an unknown map property is an error |
+| `"$parent/$name"` with an empty `$name` | joining `()` into text is an error |
+| a construct the author did not expect | it does not compile; neither does a call to an unknown function, even in a branch never taken |
+| a test that feeds chosen output | every call is run with every failure it can meet |
+| a timeout tested with `sleep` | the clock is virtual |
+| thousands of forks per test run | an in-memory backend; hundreds of runs in seconds |
+| a branch for 22:00 never run by tests at noon | every condition must be reached, and changed, by some test world |
+
+Bash stays where this runtime cannot be: kexec, init stages, installation from an ISO.
+Elsewhere, scripts move over one at a time.
 
 ## Principles
 
@@ -22,7 +76,43 @@ Rhai scripts that change a system, and the evidence that they do it safely. An e
 - **A witness for everything.** Each script and each connector function comes with a report of
   what was tested and how it ended.
 
+## What counts as progress
+
+Not the number of functions, and not a coverage percentage. The measure is **how many kinds of
+mistake one change removes from every script at once, with no script edited**. A deadline in the
+host removed the missing timeout. Strict variables removed the typo that expands to nothing. A
+read-back in a connector made every script that calls it safe when a change fails halfway. Each was
+made in one place, and each holds for scripts nobody has written yet.
+
+**A smaller set of allowed operations is a valid fix.** When something goes wrong, the obvious
+answer is more code: one more check in one more script. AI writes code this way by default. This
+runtime is built so that the opposite answer is available and cheap. It can refuse a construct,
+narrow what a connector accepts, or drop a function, and the generated checks show what that
+breaks. As more code is written with AI, decisions of this kind matter more.
+
+## The witness: seeing through the abstraction
+
+An abstraction usually costs visibility: the higher the API, the less a reader knows about what
+actually runs. A script here calls `ensure_dataset`, not a command. Its witness still lists, for
+every world and every run, the exact command lines the script issued. It also shows how each run
+ended under each fault and which condition each test world tells apart. A review reads the
+abstraction and the commands side by side.
+
+The witness is not committed. It is made from the code each time (`rhaitool check`,
+`nix build .#manual`, and every CI run's summary), so it cannot fall out of date.
+
+## Verification without domain tests
+
+When an implementation is wrong, its tests are often wrong the same way: they come from the same
+reasoning, so they guard the code against drift, not against a mistaken idea. The checks here are
+not written per script or per function. Fault injection, idempotence, convergence, fail closed,
+changed conditions and coverage hold for any script, against any connector. The one part written
+per tool is its model, and the model is compared with the real tool. Domain tests are still
+written, as an addition to these checks.
+
 ## A script
+
+The connectors here are examples of the pattern: `json`, `clock`, and `zfs` as the first real tool.
 
 ```rust
 let config = json::read("/etc/storage.json");
@@ -39,11 +129,8 @@ for volume in config.volumes {
 }
 ```
 
-What each function it calls promises is the function's doc comment, in
-[`connectors/zfs/src/lib.rs`](connectors/zfs/src/lib.rs) and
-[`connectors/json/src/lib.rs`](connectors/json/src/lib.rs), with examples that run as tests.
-`nix build .#manual` makes the pages and this script's witness; every CI run shows them in its
-summary. None of it is committed, so none of it can be out of date.
+What each function promises is the function's doc comment, with examples that run as tests.
+`rhaitool man --for <script>` shows the pages of every function a script calls.
 
 ## Use
 
@@ -53,7 +140,7 @@ rhaitool check <script> --world <world.json>...  the generated tests; the witnes
 rhaitool man <function>                          a function's page: its promise and witness
 rhaitool man --for <script>                      the pages of every function a script calls
 rhaitool man --all                               every page
-rhaitool verify <connector> <target>             a model against the real tool, e.g. zfs on a pool
+rhaitool verify <connector> <target>             a connector's model against the real tool
 ```
 
 `lib.buildScript` turns a script into a program. Its build fails when `check` does, and the
@@ -62,8 +149,8 @@ shell, `nix flake check` the gate.
 
 ## What `check` runs
 
-A world is a starting state: the clock, files, and each program's state under its name
-(`"zfs": { "tank": {} }`). For each world:
+A world is a starting state: the clock, files, and each program's state under its name. For each
+world:
 
 1. a run without faults, which has to succeed, and a second run, which has to change nothing;
 2. for each call of that run and each fault that applies to it, a run with the fault and a run
@@ -78,7 +165,7 @@ A run with a fault has to end in an error with the code the fault calls for, or 
 reading back, in the state wanted. It makes no change after a failed read and no call after an
 interruption. The run after it has to end where the run without faults ended. A changed condition
 has to call, print, fail or leave something differently in some world. Every part of the script
-has to run in some world.
+has to run in some world, and every function it calls has to have a promise.
 
 ## Errors
 
@@ -125,43 +212,35 @@ million operations, and every failure a connector reports.
 
 ## Where it stands
 
-Measured, Rhai 1.27.0, OpenZFS as in nixpkgs of `flake.lock`:
+Measured with Rhai 1.27.0, on the connectors and the example in this repository:
 
-- **The model against a real zfs: 36 of 36 steps the same**, exit code, stdout and stderr, error
-  replies included.
-- **The example against a real zfs**: the first run creates, the second makes no mutating call,
-  a mounted volume in use is left alone, a user who may not change the pool gets an error and
-  nothing is created.
-- **The VM found what the model could not.** zfs answers `dataset does not exist` both for a
-  missing dataset and for a pool that is not imported. `ensure_dataset` now requires the parent to
-  exist before it creates, and with the pool exported it stops at a read.
-- **The generated runs found two mistakes in this repository's own code** on their first use: the
-  clock counted as state a script leaves behind, and constants counted as nodes to execute.
-- A connector that takes "could not find out" for "is not there" is caught with no test written
-  for it (`connectors/zfs/tests/zfs.rs`).
-- The example: 283 runs over two worlds, about three seconds unoptimised.
-- **Changed conditions find what coverage did not.** Worlds at noon, 23:00 and 3:00 run every part
-  of `hour >= 22 || hour < 6`, yet `>= 22` and `< 6` are untested until worlds at 22:00 and 6:00
-  are added (`connectors/clock/tests/clock.rs`).
-- `ensure_dataset` holds under every fault for 48 random dataset trees and targets (proptest).
-- Every zfs change that ran and then failed or timed out is read back and finished.
+- **The checks found what was not looked for.** A connector that takes "could not find out" for
+  "is not there" is caught with no test written for it. On their first use, the generated runs
+  found two mistakes in this repository's own code: the clock counted as state a script leaves
+  behind, and constants counted as nodes to execute.
+- **Changed conditions find what coverage does not.** Worlds at noon, 23:00 and 3:00 run every
+  part of `hour >= 22 || hour < 6`. Yet `>= 22` and `< 6` stay untested until worlds at 22:00 and
+  6:00 are added.
+- **A model holds against the real tool.** The zfs model gives the same exit code, stdout and
+  stderr as a real zfs in a VM, in all 36 of 36 steps, error replies included.
+- **The real tool found what the model could not.** zfs gives the same answer for a missing dataset
+  and for a pool that is not imported. The connector now requires the parent to exist, and it
+  stops at a read when the pool is gone.
+- **The example has 283 runs over two worlds** and takes about three seconds, unoptimised.
 
 Not done, or known to be weak:
 
-- **A partial change is generated only where a model has one**, and the zfs model has none: the
-  partial failures of real zfs (created, then not mounted) are about mounting, which it does not
-  model.
+- **A partial change is generated only where a model has one.**
 - **Changed conditions are operators only.** Arithmetic, string comparisons by function and loop
   bounds are not changed.
-- **The model is held to zfs by 36 fixed steps.** Random command sequences against the real zfs,
-  as the property tests already run them against the model, are not there.
+- **A model is held to its tool by fixed steps.** Random sequences of commands, which the property
+  tests already run against the model, are not run against the real tool.
 - **A timeout reaches the process group, not further.** A descendant that moved to another
   session survives; only a cgroup holds those. The same goes for commands left running when
   rhaitool itself is killed.
 - **A file read has no deadline.**
-- **The model covers what the connector issues.** Encryption, `canmount`, snapshots, zvols and
-  mounting are not there, and neither is `zfs set` failing because a dataset is busy.
 - **Every failure exits 1.** The code is in the message on stderr, not in the exit status.
+- **Pipelines between processes** (`a | b` with pipefail semantics) have no primitive yet.
 - A wrong argument *type* is still found only when the call is reached.
 - The discarded-answer check also refuses a reading call used as the value of a block.
 - Coverage stands on Rhai's debugger interface, which Rhai marks as volatile.
