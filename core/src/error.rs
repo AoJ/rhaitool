@@ -30,6 +30,24 @@ pub enum Code {
 }
 
 impl Code {
+    pub const ALL: [Self; 10] = [
+        Self::Compile,
+        Self::Script,
+        Self::InvalidArgument,
+        Self::NotFound,
+        Self::Denied,
+        Self::Timeout,
+        Self::Interrupted,
+        Self::InvalidAnswer,
+        Self::Refused,
+        Self::Failed,
+    ];
+
+    /// `not_found` to [`Code::NotFound`].
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == text)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Compile => "compile",

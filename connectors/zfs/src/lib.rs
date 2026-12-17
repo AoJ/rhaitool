@@ -4,13 +4,15 @@
 //! answers `false` only for the one reply that means the dataset is absent; every other reply is
 //! an error, and an error stops the script before it can act on a guess.
 
-mod manual;
+#![deny(missing_docs)]
+
 mod model;
 mod verify;
 
-use rhai::{ImmutableString, Map, Module, NativeCallContext};
+use rhai::Map;
+use rhai::plugin::*;
 use rhaitool_core::connector::{Connector, Cx, Model, lift};
-use rhaitool_core::effect::{Kind, Op, Output, Shared};
+use rhaitool_core::effect::{Kind, Op, Output};
 use rhaitool_core::error::{Code, Error};
 use rhaitool_core::runtime::Runtime;
 use std::collections::BTreeMap;
@@ -24,56 +26,136 @@ const ABSENT: &str = "dataset does not exist";
 const SIZES: [&str; 6] =
     ["quota", "refquota", "reservation", "refreservation", "recordsize", "volsize"];
 
-pub type Properties = BTreeMap<String, String>;
-pub type Datasets = BTreeMap<String, Properties>;
+type Properties = BTreeMap<String, String>;
+type Datasets = BTreeMap<String, Properties>;
 
+/// The `zfs::` functions, their models of `zfs` and the steps that hold it to the real one.
 pub const CONNECTOR: Connector = Connector {
     name: NAME,
     register,
     model: Some(Model { program: NAME, answer: model::answer, partial: None }),
     verify: Some(verify::steps),
-    manual: manual::MANUAL,
 };
 
-fn register(rt: &mut Runtime, backend: &Shared) {
-    let mut module = Module::new();
+fn register(rt: &mut Runtime) {
+    rt.engine.register_static_module(NAME, exported_module!(functions).into());
+}
 
-    let b = backend.clone();
-    module.set_native_fn("exists", move |ctx: NativeCallContext, ds: ImmutableString| {
-        lift(&ctx, exists(&Cx::of(&ctx, &b, NAME), &ds))
-    });
+/// The functions a script calls.
+#[export_module]
+pub mod functions {
+    use rhai::Map;
 
-    let b = backend.clone();
-    module.set_native_fn(
-        "get",
-        move |ctx: NativeCallContext, ds: ImmutableString, prop: ImmutableString| {
-            lift(&ctx, get(&Cx::of(&ctx, &b, NAME), &ds, &prop).map(ImmutableString::from))
-        },
-    );
+    /// `true` when the dataset is there, `false` only when zfs answers that it does not exist.
+    /// Any other answer stops the script with an error: not being able to find out is never
+    /// taken for absent. zfs gives the same answer for a pool that is not imported, which is why
+    /// `ensure_dataset` asks about the parent before it creates.
+    ///
+    /// A dataset that is there:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": {} } }
+    /// print(zfs::exists("tank/a"));
+    /// ```
+    ///
+    /// A dataset that is not:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {} } }
+    /// print(zfs::exists("tank/a"));
+    /// ```
+    #[rhai_fn(return_raw)]
+    pub fn exists(ctx: NativeCallContext, dataset: &str) -> Result<bool, Box<EvalAltResult>> {
+        lift(&ctx, super::exists(&Cx::of(&ctx, NAME)?, dataset))
+    }
 
-    let b = backend.clone();
-    module.set_native_fn(
-        "ensure_dataset",
-        move |ctx: NativeCallContext, ds: ImmutableString, props: Map| {
-            let props = lift(&ctx, properties(props))?;
-            lift(&ctx, ensure_dataset(&Cx::of(&ctx, &b, NAME), &ds, &props))
-        },
-    );
+    /// The property as `zfs get -p` gives it: sizes in bytes, everything else as set or
+    /// inherited.
+    ///
+    /// A size, in bytes:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": { "quota": "1G" } } }
+    /// print(zfs::get("tank/a", "quota"));
+    /// ```
+    ///
+    /// An inherited mountpoint:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": { "mountpoint": "/srv" }, "tank/a": {} } }
+    /// print(zfs::get("tank/a", "mountpoint"));
+    /// ```
+    #[rhai_fn(return_raw)]
+    pub fn get(
+        ctx: NativeCallContext,
+        dataset: &str,
+        property: &str,
+    ) -> Result<String, Box<EvalAltResult>> {
+        lift(&ctx, super::get(&Cx::of(&ctx, NAME)?, dataset, property))
+    }
 
-    let b = backend.clone();
-    module.set_native_fn(
-        "ensure_property",
-        move |ctx: NativeCallContext,
-              ds: ImmutableString,
-              prop: ImmutableString,
-              want: ImmutableString| {
-            lift(&ctx, ensure_property(&Cx::of(&ctx, &b, NAME), &ds, &prop, &want))
-        },
-    );
+    /// When it returns, the dataset exists with these properties. A missing dataset is created
+    /// with them in one command, never with defaults first; an existing one has a property set
+    /// only where it differs. The parent has to exist: nothing is created in passing, and a
+    /// pool that is gone is `not_found`, not a dataset to create. When the create fails or
+    /// times out, the dataset is read again and finished if it is there.
+    ///
+    /// A dataset that is not there:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {} } }
+    /// zfs::ensure_dataset("tank/a", #{ mountpoint: "/srv/a", quota: "1G" });
+    /// ```
+    ///
+    /// A dataset that is there, with one property different:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": { "mountpoint": "/srv/a", "quota": "2G" } } }
+    /// zfs::ensure_dataset("tank/a", #{ mountpoint: "/srv/a", quota: "1G" });
+    /// ```
+    ///
+    /// A parent that is not there:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {} } }
+    /// // fails: not_found
+    /// zfs::ensure_dataset("tank/a/b", #{});
+    /// ```
+    #[rhai_fn(return_raw)]
+    pub fn ensure_dataset(
+        ctx: NativeCallContext,
+        dataset: &str,
+        properties: Map,
+    ) -> Result<(), Box<EvalAltResult>> {
+        let properties = lift(&ctx, super::properties(properties))?;
+        lift(&ctx, super::ensure_dataset(&Cx::of(&ctx, NAME)?, dataset, &properties))
+    }
 
-    rt.engine.register_static_module(NAME, module.into());
-    rt.must_use("zfs::exists");
-    rt.must_use("zfs::get");
+    /// When it returns, the property has the value, compared as zfs gives it back (`200G` is
+    /// `214748364800`). `zfs set` runs only on a difference; when it fails or times out, the
+    /// property is read again and the value it has decides. A size zfs would round (`1.5G`,
+    /// `1GB`) is refused before any call.
+    ///
+    /// A property that differs:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": {} } }
+    /// zfs::ensure_property("tank/a", "quota", "200G");
+    /// ```
+    ///
+    /// A property that has the value, written another way:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": { "quota": "214748364800" } } }
+    /// zfs::ensure_property("tank/a", "quota", "200G");
+    /// ```
+    ///
+    /// A size zfs would round:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": {}, "tank/a": {} } }
+    /// // fails: invalid_argument
+    /// zfs::ensure_property("tank/a", "quota", "1.5G");
+    /// ```
+    #[rhai_fn(return_raw)]
+    pub fn ensure_property(
+        ctx: NativeCallContext,
+        dataset: &str,
+        property: &str,
+        value: &str,
+    ) -> Result<(), Box<EvalAltResult>> {
+        lift(&ctx, super::ensure_property(&Cx::of(&ctx, NAME)?, dataset, property, value))
+    }
 }
 
 fn properties(map: Map) -> Result<Properties, Error> {
@@ -87,7 +169,7 @@ fn properties(map: Map) -> Result<Properties, Error> {
     Ok(props)
 }
 
-pub fn exists(cx: &Cx, ds: &str) -> Result<bool, Error> {
+fn exists(cx: &Cx, ds: &str) -> Result<bool, Error> {
     dataset_name(ds)?;
     let out = zfs(cx, Kind::Read, true, &["list", "-H", "-o", "name", ds])?;
     match out.status {
@@ -99,7 +181,7 @@ pub fn exists(cx: &Cx, ds: &str) -> Result<bool, Error> {
 }
 
 /// The property as `zfs get -p` gives it: sizes in bytes, everything else as set.
-pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
+fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
     dataset_name(ds)?;
     property_name(prop)?;
     let what = format!("zfs get {prop} {ds}");
@@ -116,7 +198,7 @@ pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
 ///
 /// zfs gives the same reply for a dataset that is absent and for one whose pool is not imported,
 /// so "absent" alone is not grounds to create. The parent has to be there first.
-pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error> {
+fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error> {
     for (prop, want) in props {
         property_name(prop)?;
         property_value(prop, want)?;
@@ -150,7 +232,7 @@ pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error
 
 /// The property has this value; `zfs set` runs only when it does not. Setting a mountpoint to the
 /// value it has still remounts, and fails on a dataset in use.
-pub fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
+fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
     property_value(prop, want)?;
     let have = get(cx, ds, prop)?;
     if canonical(prop, want)? == have {

@@ -39,9 +39,11 @@ for volume in config.volumes {
 }
 ```
 
-Its witness is [`examples/zfs_volumes.witness.md`](examples/zfs_volumes.witness.md); what each
-function it calls promises is in [`connectors/zfs/manual/`](connectors/zfs/manual/) and
-[`connectors/json/manual/`](connectors/json/manual/).
+What each function it calls promises is the function's doc comment, in
+[`connectors/zfs/src/lib.rs`](connectors/zfs/src/lib.rs) and
+[`connectors/json/src/lib.rs`](connectors/json/src/lib.rs), with examples that run as tests.
+`nix build .#manual` makes the pages and this script's witness; every CI run shows them in its
+summary. None of it is committed, so none of it can be out of date.
 
 ## Use
 
@@ -50,6 +52,7 @@ rhaitool run [-v] <script>                       run it against the system
 rhaitool check <script> --world <world.json>...  the generated tests; the witness on stdout
 rhaitool man <function>                          a function's page: its promise and witness
 rhaitool man --for <script>                      the pages of every function a script calls
+rhaitool man --all                               every page
 rhaitool verify <connector> <target>             a model against the real tool, e.g. zfs on a pool
 ```
 
@@ -117,8 +120,8 @@ million operations, and every failure a connector reports.
 |---|---|
 | `core/` | the engine, the effect boundary, the in-memory backend, `check`, the witness, manual pages |
 | `cli/` | the `rhaitool` binary: the real backend and the list of connectors it is built with |
-| `connectors/<name>/` | one crate per tool: its functions, model, verify steps, manual, Rust and VM tests |
-| `examples/` | scripts that use several connectors, their worlds and witnesses |
+| `connectors/<name>/` | one crate per tool: its documented functions, model, verify steps, Rust and VM tests |
+| `examples/` | scripts that use several connectors, and their worlds |
 
 ## Where it stands
 

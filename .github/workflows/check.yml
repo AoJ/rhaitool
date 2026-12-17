@@ -23,3 +23,17 @@ jobs:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
       - run: nix flake check -L
+      - name: Manual and witnesses
+        if: always()
+        run: |
+          set -euo pipefail
+          nix build .#manual
+          for page in result/*.md; do
+            cat "$page" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: manual
+          path: result/
+          if-no-files-found: ignore

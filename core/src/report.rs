@@ -41,7 +41,7 @@ pub fn witness(script: &str, report: &Report) -> String {
         let _ = writeln!(out, "| {connector} | {function} | {} |", lines.join(", "));
     }
     for name in report.connector_calls.keys() {
-        let promise = report.promises.get(name).copied().unwrap_or("No manual page.");
+        let promise = report.promises.get(name).map_or("No promise.", String::as_str);
         let _ = writeln!(out, "\n**{name}**: {promise} (`rhaitool man {name}`)");
     }
 

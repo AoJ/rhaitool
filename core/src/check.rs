@@ -4,6 +4,7 @@
 use crate::connector::{Connector, Model, runtime};
 use crate::effect::{Call, Fault, Kind, Shared, Site};
 use crate::error::{Code, Error};
+use crate::manual;
 use crate::mem::{Entry, MemBackend, World};
 use crate::mutate::{Mutant, mutants};
 use crate::runtime::site_of;
@@ -26,8 +27,8 @@ pub struct Report {
     pub uncovered: Vec<(Site, String)>,
     /// Every changed condition, and the world that told it apart from the script.
     pub mutants: Vec<MutantReport>,
-    /// What each connector function promises, from its manual page.
-    pub promises: BTreeMap<String, &'static str>,
+    /// What each connector function promises, from its doc comment.
+    pub promises: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -82,6 +83,9 @@ impl Report {
                 }
             }
         }
+        let unpromised =
+            self.connector_calls.keys().filter(|name| !self.promises.contains_key(*name));
+        all.extend(unpromised.map(|name| format!("{name} does not say what it promises")));
         for mutant in self.mutants.iter().filter(|mutant| mutant.killed_by.is_none()) {
             let (site, from, to) = (mutant.site, mutant.from, mutant.to);
             let to = if to.is_empty() { "nothing".to_string() } else { format!("`{to}`") };
@@ -315,10 +319,10 @@ pub fn check(
         worlds: reports,
         nodes: script.nodes.len(),
         uncovered: missed.map(|site| (*site, line_of(site))).collect(),
-        promises: connectors
+        promises: manual::of(connectors)
             .iter()
-            .flat_map(|connector| connector.manual)
-            .map(|function| (function.name.to_string(), function.promise))
+            .map(|function| (function.name.clone(), function.promise()))
+            .filter(|(_, promise)| !promise.is_empty())
             .collect(),
         mutants: changed
             .into_iter()

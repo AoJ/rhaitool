@@ -4,7 +4,6 @@
 use rhai::{EvalAltResult, ImmutableString, Module, NativeCallContext};
 use rhaitool_core::check::check;
 use rhaitool_core::connector::{Connector, Cx};
-use rhaitool_core::effect::{Shared, Site};
 use rhaitool_core::error::{Code, Error};
 use rhaitool_core::mem::World;
 use rhaitool_json::CONNECTOR;
@@ -33,16 +32,14 @@ fn a_missing_file_and_one_that_is_not_json_are_told_apart() {
     assert!(garbled.contains("invalid_answer"), "{garbled}");
 }
 
-fn vague_register(rt: &mut rhaitool_core::runtime::Runtime, backend: &Shared) {
+fn vague_register(rt: &mut rhaitool_core::runtime::Runtime) {
     let mut module = Module::new();
-    let b = backend.clone();
-    module.set_native_fn("read", move |ctx: NativeCallContext, path: ImmutableString| {
+    module.set_native_fn("read", |ctx: NativeCallContext, path: ImmutableString| {
         let vague = || {
             let error = rhai::Dynamic::from(Error::new(Code::Failed, "could not read"));
             Box::new(EvalAltResult::ErrorRuntime(error, ctx.call_position()))
         };
-        let text = rhaitool_json::read(&Cx::new(&b, "json", Site::default()), &path)
-            .map_err(|_| vague())?;
+        let text = rhaitool_json::read(&Cx::of(&ctx, "json")?, &path).map_err(|_| vague())?;
         ctx.engine().parse_json(&text, true).map_err(|_| vague())
     });
     rt.engine.register_static_module("json", module.into());
@@ -62,10 +59,4 @@ fn a_failure_reported_as_something_it_is_not_is_caught() {
         !has("x, call 1 `read /etc/x.json`, failure"),
         "a failure is `failed`: {violations:#?}"
     );
-}
-
-#[test]
-fn the_manual_holds_and_is_the_committed_one() {
-    let problems = rhaitool_core::manual::problems(&rhaitool_json::CONNECTOR);
-    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }

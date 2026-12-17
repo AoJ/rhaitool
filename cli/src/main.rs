@@ -3,11 +3,10 @@
 use rhaitool::CONNECTORS;
 use rhaitool::real::RealBackend;
 use rhaitool_core::check::check;
-use rhaitool_core::connector::Function;
 use rhaitool_core::connector::runtime;
 use rhaitool_core::effect::Shared;
 use rhaitool_core::error::Error;
-use rhaitool_core::manual;
+use rhaitool_core::manual::{self, Function};
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
 use rhaitool_core::verify::compare;
@@ -21,7 +20,7 @@ const USAGE: &str = "usage: rhaitool run [-v] <script>
        rhaitool verify <connector> <target>
        rhaitool man <function>
        rhaitool man --for <script>
-       rhaitool man --generate <function>";
+       rhaitool man --all";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,8 +31,8 @@ fn main() -> ExitCode {
         ["check", script, worlds @ ..] if !worlds.is_empty() => check_script(script, worlds),
         ["verify", connector, target] => verify(connector, target),
         ["man", "--for", script] => man_for(script),
-        ["man", "--generate", name] => man(name, true),
-        ["man", name] => man(name, false),
+        ["man", "--all"] => man_all(),
+        ["man", name] => man(name),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -115,19 +114,7 @@ fn verify(name: &str, target: &str) -> Result<(), String> {
     }
 }
 
-fn function(name: &str) -> Result<&'static Function, String> {
-    let all = CONNECTORS.iter().flat_map(|connector| connector.manual);
-    all.into_iter()
-        .find(|function| function.name == name)
-        .ok_or_else(|| format!("no function {name}"))
-}
-
-fn man(name: &str, generate: bool) -> Result<(), String> {
-    let function = function(name)?;
-    if !generate {
-        print!("{}", function.page);
-        return Ok(());
-    }
+fn print_page(function: &Function) -> Result<(), String> {
     let (page, problems) = manual::page(function, &CONNECTORS);
     print!("{page}");
     match problems.is_empty() {
@@ -136,13 +123,20 @@ fn man(name: &str, generate: bool) -> Result<(), String> {
     }
 }
 
+fn man(name: &str) -> Result<(), String> {
+    let all = manual::of(&CONNECTORS);
+    let function = all.iter().find(|function| function.name == name);
+    print_page(function.ok_or_else(|| format!("no function {name}"))?)
+}
+
+fn man_all() -> Result<(), String> {
+    manual::of(&CONNECTORS).iter().try_for_each(print_page)
+}
+
 /// The pages of every connector function the script calls.
 fn man_for(path: &str) -> Result<(), String> {
     let source = read(path)?;
     let backend: Shared = Rc::new(RefCell::new(RealBackend::default()));
     let script = runtime(&CONNECTORS, &backend).compile(&source).map_err(|e| located(path, &e))?;
-    for name in script.connector_calls.keys() {
-        print!("{}", function(name)?.page);
-    }
-    Ok(())
+    script.connector_calls.keys().try_for_each(|name| man(name))
 }

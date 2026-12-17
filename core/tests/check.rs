@@ -4,7 +4,7 @@
 use rhai::{EvalAltResult, Map, Module, NativeCallContext};
 use rhaitool_core::check::{Report, check};
 use rhaitool_core::connector::{Connector, Cx, Model, lift};
-use rhaitool_core::effect::{Fault, Kind, Op, Output, Shared, Site};
+use rhaitool_core::effect::{Fault, Kind, Op, Output};
 use rhaitool_core::error::{Code, Error};
 use rhaitool_core::mem::{World, typed};
 use rhaitool_core::runtime::Runtime;
@@ -51,33 +51,34 @@ fn put(cx: &Cx, pairs: &Map) -> Result<Output, Error> {
 }
 
 /// `kv::put(#{…})` that takes any answer for success.
-fn careless(rt: &mut Runtime, backend: &Shared) {
+fn careless(rt: &mut Runtime) {
     let mut module = Module::new();
-    let b = backend.clone();
-    module.set_native_fn("put", move |ctx: NativeCallContext, pairs: Map| {
-        let cx = Cx::new(&b, "kv", Site::default());
-        lift(&ctx, put(&cx, &pairs).map(drop))
-    });
+    module.set_native_fn(
+        "put",
+        |ctx: NativeCallContext, pairs: Map| -> Result<(), Box<EvalAltResult>> {
+            let cx = Cx::of(&ctx, "kv")?;
+            lift(&ctx, put(&cx, &pairs).map(drop))
+        },
+    );
     rt.engine.register_static_module("kv", module.into());
 }
 
 /// `kv::put(#{…})` that fails on any answer but success, and calls once more after being
 /// interrupted when it is `stubborn`.
-fn honest(rt: &mut Runtime, backend: &Shared) {
-    register_honest(rt, backend, false);
+fn honest(rt: &mut Runtime) {
+    register_honest(rt, false);
 }
 
-fn stubborn(rt: &mut Runtime, backend: &Shared) {
-    register_honest(rt, backend, true);
+fn stubborn(rt: &mut Runtime) {
+    register_honest(rt, true);
 }
 
-fn register_honest(rt: &mut Runtime, backend: &Shared, stubborn: bool) {
+fn register_honest(rt: &mut Runtime, stubborn: bool) {
     let mut module = Module::new();
-    let b = backend.clone();
     module.set_native_fn(
         "put",
         move |ctx: NativeCallContext, pairs: Map| -> Result<(), Box<EvalAltResult>> {
-            let cx = Cx::new(&b, "kv", Site::default());
+            let cx = Cx::of(&ctx, "kv")?;
             let mut result = put(&cx, &pairs);
             if stubborn && matches!(&result, Err(e) if e.code == Code::Interrupted) {
                 result = put(&cx, &pairs);
@@ -90,11 +91,11 @@ fn register_honest(rt: &mut Runtime, backend: &Shared, stubborn: bool) {
     rt.engine.register_static_module("kv", module.into());
 }
 
-fn connector(register: fn(&mut Runtime, &Shared)) -> Connector {
-    Connector { name: "kv", register, model: Some(MODEL), verify: None, manual: &[] }
+fn connector(register: fn(&mut Runtime)) -> Connector {
+    Connector { name: "kv", register, model: Some(MODEL), verify: None }
 }
 
-fn report(script: &str, register: fn(&mut Runtime, &Shared)) -> Report {
+fn report(script: &str, register: fn(&mut Runtime)) -> Report {
     check(script, &[("empty".to_string(), World::default())], &[connector(register)]).unwrap()
 }
 
@@ -134,6 +135,19 @@ fn a_call_after_being_interrupted_is_caught() {
         violations
             .iter()
             .any(|v| v.contains("went on to `kv set a 1 b 2` after being interrupted")),
+        "{violations:#?}"
+    );
+}
+
+#[test]
+fn a_function_without_a_promise_or_an_example_is_refused() {
+    let problems = rhaitool_core::manual::problems(&[connector(honest)]);
+    let has = |text: &str| problems.iter().any(|p| p.contains(text));
+    assert!(has("kv::put: the doc comment does not say what it promises"), "{problems:#?}");
+    assert!(has("kv::put: the doc comment has no ```rhai example"), "{problems:#?}");
+    let violations = report(TWO, honest).violations();
+    assert!(
+        violations.iter().any(|v| v == "kv::put does not say what it promises"),
         "{violations:#?}"
     );
 }

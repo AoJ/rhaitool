@@ -1,9 +1,14 @@
 //! What a connector is to the rest of rhaitool. Each connector is its own crate under
 //! `connectors/`, the single place that knows how its tool is called and what its answers mean,
 //! and hands out one [`Connector`].
+//!
+//! Its script functions are an `#[export_module]`, each with a doc comment: what the function
+//! promises, then examples in ```` ```rhai ```` blocks. [`crate::manual`] reads them from the
+//! engine's metadata, so a function's page is never kept apart from the function.
 
 use crate::effect::{Call, Kind, Op, Output, Shared, Site};
 use crate::error::{Code, Error};
+use crate::manual;
 use crate::runtime::{Runtime, site_of};
 use rhai::{Dynamic, EvalAltResult, NativeCallContext};
 use serde_json::Value;
@@ -13,45 +18,26 @@ use std::time::Duration;
 pub struct Connector {
     /// The script namespace, `zfs` in `zfs::exists`.
     pub name: &'static str,
-    /// Puts the connector's functions into a runtime, every effect through the backend.
-    pub register: fn(&mut Runtime, &Shared),
+    /// Puts the connector's module into a runtime.
+    pub register: fn(&mut Runtime),
     /// The in-memory program the generated runs talk to; `None` for a connector that runs none.
     pub model: Option<Model>,
     /// The commands that hold the model to the real program, for a target such as a pool.
     pub verify: Option<fn(&str) -> Verification>,
-    /// One page per script function; a function without one fails the connector's tests.
-    pub manual: &'static [Function],
 }
 
-/// A function's manual page: what it promises, and the witness of the cases that show it.
-#[derive(Clone, Copy, Debug)]
-pub struct Function {
-    /// `zfs::ensure_dataset`
-    pub name: &'static str,
-    /// `zfs::ensure_dataset(dataset, #{ property: value })`
-    pub usage: &'static str,
-    /// What holds when it returns, and what it does when it cannot make it hold.
-    pub promise: &'static str,
-    pub cases: &'static [Case],
-    /// The page as generated from the above; a test keeps it current.
-    pub page: &'static str,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Case {
-    pub title: &'static str,
-    pub script: &'static str,
-    pub world: &'static str,
-    /// `None`: the script succeeds, and is checked under every generated fault. A code: it fails
-    /// with that code, and the page shows the run.
-    pub fails_with: Option<Code>,
-}
-
-/// A runtime with these connectors, all talking to the one backend.
+/// A runtime with these connectors, all talking to the one backend. A connector function that
+/// answers something is `must_use`: calling it for nothing is refused.
 pub fn runtime(connectors: &[Connector], backend: &Shared) -> Runtime {
     let mut rt = Runtime::new();
+    rt.engine.set_default_tag(Dynamic::from(backend.clone()));
     for connector in connectors {
-        (connector.register)(&mut rt, backend);
+        (connector.register)(&mut rt);
+    }
+    for function in manual::functions(&rt) {
+        if function.answers {
+            rt.must_use(&function.name);
+        }
     }
     rt
 }
@@ -81,26 +67,33 @@ pub struct Verification {
 }
 
 /// One script call's way to the backend: every effect it causes carries the script position.
-#[derive(Clone, Copy)]
-pub struct Cx<'a> {
-    backend: &'a Shared,
+#[derive(Clone)]
+pub struct Cx {
+    backend: Shared,
     connector: &'static str,
     site: Site,
 }
 
-impl std::fmt::Debug for Cx<'_> {
+impl std::fmt::Debug for Cx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Cx({} at {}:{})", self.connector, self.site.line, self.site.column)
     }
 }
 
-impl<'a> Cx<'a> {
-    pub fn new(backend: &'a Shared, connector: &'static str, site: Site) -> Self {
-        Self { backend, connector, site }
+impl Cx {
+    pub fn new(backend: &Shared, connector: &'static str, site: Site) -> Self {
+        Self { backend: backend.clone(), connector, site }
     }
 
-    pub fn of(ctx: &NativeCallContext, backend: &'a Shared, connector: &'static str) -> Self {
-        Self::new(backend, connector, site_of(ctx.call_position()).unwrap_or_default())
+    /// The way to the backend of the runtime the script function was called in.
+    pub fn of(
+        ctx: &NativeCallContext,
+        connector: &'static str,
+    ) -> Result<Self, Box<EvalAltResult>> {
+        let backend = ctx.tag().and_then(|tag| tag.clone().try_cast::<Shared>());
+        let backend = backend.ok_or("the runtime was built without a backend")?;
+        let site = site_of(ctx.call_position()).unwrap_or_default();
+        Ok(Self { backend, connector, site })
     }
 
     /// The answer of a call that ran to its end; a call that did not is an error naming it.

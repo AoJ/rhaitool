@@ -86,12 +86,37 @@
           cat ${lib.escapeShellArg script} >> "$out/bin/"${lib.escapeShellArg name}
           chmod +x "$out/bin/"${lib.escapeShellArg name}
         '';
+
+      /*
+        What the code says about itself, made at build time and never committed: the page of
+        every connector function, with its examples run, and the witness of every example script
+        against the worlds named after it. The build fails when a page or a check does.
+      */
+      manualFor =
+        pkgs:
+        let
+          rhaitool = lib.getExe (rhaitoolFor pkgs);
+        in
+        pkgs.runCommand "rhaitool-manual" { } ''
+          set -euo pipefail
+          mkdir -p "$out"
+          ${rhaitool} man --all > "$out/functions.md"
+          for script in ${./examples}/*.rhai; do
+            name="$(basename "$script" .rhai)"
+            worlds=()
+            for world in ${./examples}/"$name".*world.json; do
+              worlds+=(--world "$world")
+            done
+            ${rhaitool} check "$script" "''${worlds[@]}" > "$out/$name.witness.md"
+          done
+        '';
     in
     {
       lib = { inherit buildScript; };
 
       packages = forAll (pkgs: rec {
         rhaitool = rhaitoolFor pkgs;
+        manual = manualFor pkgs;
         default = rhaitool;
       });
 
@@ -100,6 +125,7 @@
         {
           rhaitool = rhaitoolFor pkgs;
           lint = lintFor pkgs;
+          manual = manualFor pkgs;
           example-zfs-volumes = buildScript pkgs {
             name = "zfs_volumes";
             script = ./examples/zfs_volumes.rhai;

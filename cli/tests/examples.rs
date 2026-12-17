@@ -1,4 +1,4 @@
-//! The examples under every generated fault, and the witness each of them commits.
+//! The examples under every generated fault.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rhaitool::CONNECTORS;
@@ -9,7 +9,6 @@ use rhaitool_core::report::witness;
 const VOLUMES: &str = include_str!("../../examples/zfs_volumes.rhai");
 const EXISTING: &str = include_str!("../../examples/zfs_volumes.world.json");
 const FRESH: &str = include_str!("../../examples/zfs_volumes.fresh.world.json");
-const WITNESS: &str = include_str!("../../examples/zfs_volumes.witness.md");
 
 fn worlds(named: &[(&str, &str)]) -> Vec<(String, World)> {
     let parse = |json: &str| serde_json::from_str(json).expect("world");
@@ -26,16 +25,6 @@ fn the_example_holds_under_every_generated_fault() {
     let report = example();
     assert!(report.passed(), "{:#?}", report.violations());
     assert!(report.runs > 150, "{}", report.runs);
-}
-
-/// Run with `UPDATE_WITNESS=1` to see the report this expects on stderr.
-#[test]
-fn the_witness_of_the_example_is_the_committed_one() {
-    let produced = witness("zfs_volumes.rhai", &example());
-    assert!(
-        produced == WITNESS,
-        "examples/zfs_volumes.witness.md is stale; the report now is:\n{produced}"
-    );
 }
 
 #[test]

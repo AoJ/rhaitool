@@ -5,7 +5,7 @@
 use rhai::{EvalAltResult, ImmutableString, Map, Module, NativeCallContext};
 use rhaitool_core::check::{Report, check};
 use rhaitool_core::connector::{Connector, Cx, runtime};
-use rhaitool_core::effect::{Fault, Kind, Op, Shared, Site};
+use rhaitool_core::effect::{Fault, Kind, Op, Shared};
 use rhaitool_core::error::Error;
 use rhaitool_core::mem::{MemBackend, World};
 use rhaitool_core::report::witness;
@@ -114,17 +114,15 @@ fn a_world_the_model_cannot_read_fails_the_check() {
 }
 
 /// The mistake from the bash this replaces: every reply but success means "not there".
-fn naive_register(rt: &mut Runtime, backend: &Shared) {
+fn naive_register(rt: &mut Runtime) {
     let mut module = Module::new();
-    let b = backend.clone();
     module.set_native_fn(
         "ensure_dataset",
         move |ctx: NativeCallContext,
               ds: ImmutableString,
               _: Map|
               -> Result<(), Box<EvalAltResult>> {
-            let line = ctx.call_position().line().unwrap_or(0);
-            let cx = Cx::new(&b, "zfs", Site { line, column: 0 });
+            let cx = Cx::of(&ctx, "zfs")?;
             let zfs = |kind, args: &[&str]| {
                 let argv = std::iter::once("zfs").chain(args.iter().copied());
                 let op = Op::Exec { argv: argv.map(str::to_string).collect() };
@@ -200,12 +198,6 @@ fn a_command_that_did_not_take_effect_keeps_its_code() {
     assert_eq!(code(Fault::UnexpectedStatus).map(|c| c.as_str()), Some("refused"));
     assert_eq!(code(Fault::AppliedThenTimeout), None, "recovered");
     assert!(report.passed(), "{:#?}", report.violations());
-}
-
-#[test]
-fn the_manual_holds_and_is_the_committed_one() {
-    let problems = rhaitool_core::manual::problems(&rhaitool_zfs::CONNECTOR);
-    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
 
 mod any_world {

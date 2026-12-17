@@ -1,33 +1,166 @@
-//! Manual pages: what a connector function promises, and the witness of the cases that show it.
+//! Manual pages, made from the connector functions themselves: the doc comment of each says what
+//! it promises and shows it in ```` ```rhai ```` examples, and the page runs them.
+//!
+//! An example is a script. Its leading comments may give the world it starts in and the code it
+//! fails with; without `fails`, it has to pass `check` under every generated fault.
+//!
+//! ````text
+//! /// A parent that is not there:
+//! /// ```rhai
+//! /// // world: { "zfs": { "tank": {} } }
+//! /// // fails: not_found
+//! /// zfs::ensure_dataset("tank/a/b", #{});
+//! /// ```
+//! ````
 
 use crate::check::check;
-use crate::connector::{Case, Connector, Function, runtime};
+use crate::connector::{Connector, runtime};
 use crate::effect::Shared;
+use crate::error::Code;
 use crate::mem::{MemBackend, World};
 use crate::report;
-use crate::runtime::name_and_arity;
+use crate::runtime::Runtime;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-/// The page of `function` as its cases make it now, and what is wrong with the cases.
+/// A connector function as the engine describes it.
+#[derive(Clone, Debug)]
+pub struct Function {
+    /// `zfs::ensure_dataset`
+    pub name: String,
+    pub params: Vec<String>,
+    /// Whether it answers something; one that does is `must_use`.
+    pub answers: bool,
+    /// The doc comment, without the `///`.
+    pub doc: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Example {
+    pub title: String,
+    pub script: String,
+    pub world: String,
+    pub fails_with: Option<String>,
+}
+
+impl Function {
+    /// The text before the first example's title.
+    pub fn promise(&self) -> String {
+        let end = self.examples_start().unwrap_or(self.doc.len());
+        let text: Vec<&str> = self.doc.iter().take(end).map(String::as_str).collect();
+        text.join("\n").trim().to_string()
+    }
+
+    pub fn usage(&self) -> String {
+        format!("{}({})", self.name, self.params.join(", "))
+    }
+
+    /// The line where the first example's title is.
+    fn examples_start(&self) -> Option<usize> {
+        let fence = self.doc.iter().position(|line| line.trim() == "```rhai")?;
+        let mut before = self.doc.iter().take(fence);
+        Some(before.rposition(|line| !line.trim().is_empty()).unwrap_or(fence))
+    }
+
+    pub fn examples(&self) -> Vec<Example> {
+        let mut found = Vec::new();
+        let mut lines = self.doc.iter().enumerate();
+        while let Some((at, line)) = lines.next() {
+            if line.trim() != "```rhai" {
+                continue;
+            }
+            let title = self.doc.iter().take(at).rev().find(|line| !line.trim().is_empty());
+            let title = title.map_or("", |line| line.trim().trim_end_matches(':'));
+            let body: Vec<&str> = lines
+                .by_ref()
+                .map(|(_, line)| line.as_str())
+                .take_while(|l| l.trim() != "```")
+                .collect();
+            let field = |key: &str| {
+                let prefix = format!("// {key}:");
+                body.iter().find_map(|line| {
+                    line.trim().strip_prefix(&prefix).map(|v| v.trim().to_string())
+                })
+            };
+            found.push(Example {
+                title: title.to_string(),
+                script: body.join("\n"),
+                world: field("world").unwrap_or_else(|| "{}".to_string()),
+                fails_with: field("fails"),
+            });
+        }
+        found
+    }
+}
+
+/// Every function of every module registered in the runtime.
+pub fn functions(rt: &Runtime) -> Vec<Function> {
+    let Ok(json) = rt.engine.gen_fn_metadata_to_json(false) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    let modules = json.get("modules").and_then(|m| m.as_object()).into_iter().flatten();
+    for (module, content) in modules {
+        let functions = content.get("functions").and_then(|f| f.as_array()).into_iter().flatten();
+        for function in functions {
+            let text = |key: &str| function.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+            let params = function.get("params").and_then(|p| p.as_array()).into_iter().flatten();
+            let comments =
+                function.get("docComments").and_then(|d| d.as_array()).into_iter().flatten();
+            let returns = text("returnType");
+            all.push(Function {
+                name: format!("{module}::{}", text("name")),
+                params: params
+                    .filter_map(|p| p.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                    .collect(),
+                answers: !matches!(returns, "" | "()") && !returns.starts_with("Result<()"),
+                doc: comments
+                    .filter_map(|c| c.as_str())
+                    .flat_map(str::lines)
+                    .map(|line| {
+                        let line = line.trim_start();
+                        let line = line.strip_prefix("///").unwrap_or(line);
+                        line.strip_prefix(' ').unwrap_or(line).to_string()
+                    })
+                    .collect(),
+            });
+        }
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
+/// The functions of these connectors.
+pub fn of(connectors: &[Connector]) -> Vec<Function> {
+    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), &[], None)));
+    functions(&runtime(connectors, &scratch))
+}
+
+/// The page of `function`, its examples run now, and what is wrong with it.
 pub fn page(function: &Function, connectors: &[Connector]) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut problems = Vec::new();
+    let promise = function.promise();
+    let examples = function.examples();
+    if promise.is_empty() {
+        problems.push(format!("{}: the doc comment does not say what it promises", function.name));
+    }
+    if examples.is_empty() {
+        problems.push(format!("{}: the doc comment has no ```rhai example", function.name));
+    }
     // Writing to a String cannot fail; the results are discarded for that reason alone.
-    let _ = writeln!(out, "# {}\n\n`{}`\n\n{}", function.name, function.usage, function.promise);
-    for case in function.cases {
-        let preamble = format!(
-            "```rhai\n{}\n```\n\nWorld:\n\n```json\n{}\n```\n\n",
-            case.script.trim(),
-            case.world.trim()
-        );
-        match shown(case, &preamble, connectors) {
+    let _ = writeln!(out, "# {}\n\n`{}`\n\n{promise}", function.name, function.usage());
+    for example in &examples {
+        let preamble = format!("```rhai\n{}\n```\n\n", example.script.trim());
+        match shown(example, &preamble, connectors) {
             Ok(text) => out.push_str(&text),
             Err(problem) => {
-                let _ = writeln!(out, "\n## {}\n\n{preamble}**BROKEN**: {problem}", case.title);
-                problems.push(format!("{}: {}: {problem}", function.name, case.title));
+                let _ = writeln!(out, "\n## {}\n\n{preamble}**BROKEN**: {problem}", example.title);
+                problems.push(format!("{}: {}: {problem}", function.name, example.title));
             }
         }
     }
@@ -35,27 +168,30 @@ pub fn page(function: &Function, connectors: &[Connector]) -> (String, Vec<Strin
     (out, problems)
 }
 
-fn shown(case: &Case, preamble: &str, connectors: &[Connector]) -> Result<String, String> {
-    let world: World = serde_json::from_str(case.world).map_err(|e| format!("the world: {e}"))?;
-    let Some(code) = case.fails_with else {
-        let worlds = [(case.title.to_string(), world)];
-        let report = check(case.script, &worlds, connectors).map_err(|e| e.to_string())?;
+fn shown(example: &Example, preamble: &str, connectors: &[Connector]) -> Result<String, String> {
+    let world: World =
+        serde_json::from_str(&example.world).map_err(|e| format!("the world: {e}"))?;
+    let Some(code) = &example.fails_with else {
+        let worlds = [(example.title.clone(), world)];
+        let report = check(&example.script, &worlds, connectors).map_err(|e| e.to_string())?;
         let violations = report.violations();
         return match violations.is_empty() {
             true => Ok(report::world(&report, preamble)),
             false => Err(violations.join("; ")),
         };
     };
+    let code = Code::parse(code).ok_or_else(|| format!("`fails: {code}` is not a code"))?;
     let models: Vec<_> = connectors.iter().filter_map(|connector| connector.model).collect();
     let mem = Rc::new(RefCell::new(MemBackend::new(world, &models, None)));
     let shared: Shared = mem.clone();
     let rt = runtime(connectors, &shared);
-    let error = match rt.compile(case.script).and_then(|script| rt.run(&script)) {
+    let error = match rt.compile(&example.script).and_then(|script| rt.run(&script)) {
         Ok(()) => return Err(format!("succeeded, where it should fail with {code}")),
         Err(error) if error.code != code => return Err(format!("failed with {error}")),
         Err(error) => error,
     };
-    let mut out = format!("\n## {}\n\n{preamble}It fails with `{error}`, after:\n\n", case.title);
+    let mut out =
+        format!("\n## {}\n\n{preamble}It fails with `{error}`, after:\n\n", example.title);
     let mem = mem.borrow();
     let _ = writeln!(out, "| # | kind | call |\n|---|---|---|");
     for (number, entry) in mem.trace.iter().enumerate() {
@@ -64,40 +200,7 @@ fn shown(case: &Case, preamble: &str, connectors: &[Connector]) -> Result<String
     Ok(out)
 }
 
-/// Functions the connector registers without a page, and pages for functions it does not have.
-pub fn unmatched(connector: &Connector) -> Vec<String> {
-    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), &[], None)));
-    let rt = runtime(&[*connector], &scratch);
-    let prefix = format!("{}::", connector.name);
-    let registered: BTreeSet<String> = rt
-        .engine
-        .gen_fn_signatures(true)
-        .iter()
-        .filter_map(|signature| name_and_arity(signature))
-        .map(|(name, _)| name)
-        .filter(|name| name.starts_with(&prefix))
-        .collect();
-    let paged: BTreeSet<String> =
-        connector.manual.iter().map(|function| function.name.to_string()).collect();
-    let mut problems = Vec::new();
-    problems.extend(registered.difference(&paged).map(|name| format!("{name} has no page")));
-    problems.extend(paged.difference(&registered).map(|name| format!("{name} is not a function")));
-    problems
-}
-
-/// Every problem with the connector's manual: a function without a page, a case that does not
-/// show what it says, a committed page that is not the page its cases make.
-pub fn problems(connector: &Connector) -> Vec<String> {
-    let mut all = unmatched(connector);
-    for function in connector.manual {
-        let (fresh, problems) = page(function, &[*connector]);
-        all.extend(problems);
-        if fresh != function.page {
-            all.push(format!(
-                "the committed page of {} is stale; it is now:\n{fresh}",
-                function.name
-            ));
-        }
-    }
-    all
+/// What is wrong with the documentation of every function of these connectors.
+pub fn problems(connectors: &[Connector]) -> Vec<String> {
+    of(connectors).iter().flat_map(|function| page(function, connectors).1).collect()
 }
