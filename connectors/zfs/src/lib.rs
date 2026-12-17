@@ -4,6 +4,7 @@
 //! answers `false` only for the one reply that means the dataset is absent; every other reply is
 //! an error, and an error stops the script before it can act on a guess.
 
+mod manual;
 mod model;
 mod verify;
 
@@ -31,6 +32,7 @@ pub const CONNECTOR: Connector = Connector {
     register,
     model: Some(Model { program: NAME, answer: model::answer, partial: None }),
     verify: Some(verify::steps),
+    manual: manual::MANUAL,
 };
 
 fn register(rt: &mut Runtime, backend: &Shared) {

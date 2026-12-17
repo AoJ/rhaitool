@@ -19,6 +19,12 @@
 | zfs | ensure_dataset | 3, 8 |
 | zfs | ensure_property | 10 |
 
+**json::read**: The JSON object in the file, as a map. A file that is not there is `not_found`; one that is not UTF-8 or not a JSON object is `invalid_answer`. (`rhaitool man json::read`)
+
+**zfs::ensure_dataset**: When it returns, the dataset exists with these properties. A missing dataset is created with them in one command, never with defaults first; an existing one has a property set only where it differs. The parent has to exist: nothing is created in passing, and a pool that is gone is `not_found`, not a dataset to create. When the create fails or times out, the dataset is read again and finished if it is there. (`rhaitool man zfs::ensure_dataset`)
+
+**zfs::ensure_property**: When it returns, the property has the value, compared as zfs gives it back (`200G` is `214748364800`). `zfs set` runs only on a difference; when it fails or times out, the property is read again and the value it has decides. A size zfs would round (`1.5G`, `1GB`) is refused before any call. (`rhaitool man zfs::ensure_property`)
+
 ## zfs_volumes.world.json
 
 The run without faults succeeded, and a second run changed nothing.

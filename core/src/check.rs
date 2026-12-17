@@ -26,6 +26,8 @@ pub struct Report {
     pub uncovered: Vec<(Site, String)>,
     /// Every changed condition, and the world that told it apart from the script.
     pub mutants: Vec<MutantReport>,
+    /// What each connector function promises, from its manual page.
+    pub promises: BTreeMap<String, &'static str>,
 }
 
 #[derive(Debug)]
@@ -313,6 +315,11 @@ pub fn check(
         worlds: reports,
         nodes: script.nodes.len(),
         uncovered: missed.map(|site| (*site, line_of(site))).collect(),
+        promises: connectors
+            .iter()
+            .flat_map(|connector| connector.manual)
+            .map(|function| (function.name.to_string(), function.promise))
+            .collect(),
         mutants: changed
             .into_iter()
             .map(|(Mutant { site, from, to, .. }, killed_by)| MutantReport {

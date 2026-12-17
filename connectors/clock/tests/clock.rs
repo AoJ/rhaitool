@@ -59,3 +59,9 @@ fn the_hour_is_the_backends() {
     let late = violations(4);
     assert!(late.iter().any(|v| v.contains("hour 4")), "{late:#?}");
 }
+
+#[test]
+fn the_manual_holds_and_is_the_committed_one() {
+    let problems = rhaitool_core::manual::problems(&rhaitool_clock::CONNECTOR);
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}

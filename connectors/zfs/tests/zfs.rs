@@ -201,3 +201,9 @@ fn a_command_that_did_not_take_effect_keeps_its_code() {
     assert_eq!(code(Fault::AppliedThenTimeout), None, "recovered");
     assert!(report.passed(), "{:#?}", report.violations());
 }
+
+#[test]
+fn the_manual_holds_and_is_the_committed_one() {
+    let problems = rhaitool_core::manual::problems(&rhaitool_zfs::CONNECTOR);
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}

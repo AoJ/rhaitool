@@ -19,6 +19,32 @@ pub struct Connector {
     pub model: Option<Model>,
     /// The commands that hold the model to the real program, for a target such as a pool.
     pub verify: Option<fn(&str) -> Verification>,
+    /// One page per script function; a function without one fails the connector's tests.
+    pub manual: &'static [Function],
+}
+
+/// A function's manual page: what it promises, and the witness of the cases that show it.
+#[derive(Clone, Copy, Debug)]
+pub struct Function {
+    /// `zfs::ensure_dataset`
+    pub name: &'static str,
+    /// `zfs::ensure_dataset(dataset, #{ property: value })`
+    pub usage: &'static str,
+    /// What holds when it returns, and what it does when it cannot make it hold.
+    pub promise: &'static str,
+    pub cases: &'static [Case],
+    /// The page as generated from the above; a test keeps it current.
+    pub page: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Case {
+    pub title: &'static str,
+    pub script: &'static str,
+    pub world: &'static str,
+    /// `None`: the script succeeds, and is checked under every generated fault. A code: it fails
+    /// with that code, and the page shows the run.
+    pub fails_with: Option<Code>,
 }
 
 /// A runtime with these connectors, all talking to the one backend.

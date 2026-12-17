@@ -40,9 +40,13 @@ pub fn witness(script: &str, report: &Report) -> String {
         let lines: Vec<String> = sites.iter().map(|site| site.line.to_string()).collect();
         let _ = writeln!(out, "| {connector} | {function} | {} |", lines.join(", "));
     }
+    for name in report.connector_calls.keys() {
+        let promise = report.promises.get(name).copied().unwrap_or("No manual page.");
+        let _ = writeln!(out, "\n**{name}**: {promise} (`rhaitool man {name}`)");
+    }
 
     for world in &report.worlds {
-        world_section(&mut out, world);
+        world_section(&mut out, world, "");
     }
 
     if !report.mutants.is_empty() {
@@ -68,13 +72,23 @@ pub fn witness(script: &str, report: &Report) -> String {
         }
     }
 
+    violations_section(&mut out, &violations);
+    out.push_str(&legend());
+    out
+}
+
+fn violations_section(out: &mut String, violations: &[String]) {
     if !violations.is_empty() {
         let _ = writeln!(out, "\n## Violations\n");
-        for violation in &violations {
+        for violation in violations {
             let _ = writeln!(out, "- {violation}");
         }
     }
+}
 
+/// What the cells of a witness mean.
+pub fn legend() -> String {
+    let mut out = String::new();
     let _ = writeln!(out, "\n## What a cell means\n");
     let _ = writeln!(
         out,
@@ -97,8 +111,19 @@ pub fn witness(script: &str, report: &Report) -> String {
     out
 }
 
-fn world_section(out: &mut String, world: &WorldReport) {
+/// One world of a report, for a manual page: `preamble` comes right under its heading.
+pub fn world(report: &Report, preamble: &str) -> String {
+    let mut out = String::new();
+    for world in &report.worlds {
+        world_section(&mut out, world, preamble);
+    }
+    violations_section(&mut out, &report.violations());
+    out
+}
+
+fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
     let _ = writeln!(out, "\n## {}\n", world.name);
+    out.push_str(preamble);
     if !world.base.is_empty() {
         let _ = writeln!(out, "No faults were generated:\n");
         for problem in &world.base {

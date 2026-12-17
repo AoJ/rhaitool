@@ -1,6 +1,8 @@
 //! `json::read(path)`: a file's JSON object as a map.
 
 use rhai::{ImmutableString, Module, NativeCallContext};
+mod manual;
+
 use rhaitool_core::connector::{Connector, Cx, lift};
 use rhaitool_core::effect::{Kind, Op, Shared};
 use rhaitool_core::error::{Code, Error};
@@ -10,7 +12,8 @@ use std::time::Duration;
 const NAME: &str = "json";
 const DEADLINE: Duration = Duration::from_secs(10);
 
-pub const CONNECTOR: Connector = Connector { name: NAME, register, model: None, verify: None };
+pub const CONNECTOR: Connector =
+    Connector { name: NAME, register, model: None, verify: None, manual: manual::MANUAL };
 
 fn register(rt: &mut Runtime, backend: &Shared) {
     let mut module = Module::new();

@@ -91,7 +91,7 @@ fn register_honest(rt: &mut Runtime, backend: &Shared, stubborn: bool) {
 }
 
 fn connector(register: fn(&mut Runtime, &Shared)) -> Connector {
-    Connector { name: "kv", register, model: Some(MODEL), verify: None }
+    Connector { name: "kv", register, model: Some(MODEL), verify: None, manual: &[] }
 }
 
 fn report(script: &str, register: fn(&mut Runtime, &Shared)) -> Report {

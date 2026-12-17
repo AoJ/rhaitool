@@ -2,6 +2,8 @@
 //! with worlds that set it.
 
 use rhai::{INT, Module, NativeCallContext};
+mod manual;
+
 use rhaitool_core::connector::{Connector, Cx, lift};
 use rhaitool_core::effect::{Kind, Op, Shared};
 use rhaitool_core::error::{Code, Error};
@@ -13,7 +15,8 @@ const DEADLINE: Duration = Duration::from_secs(1);
 const SECONDS_PER_HOUR: u64 = 3600;
 const HOURS_PER_DAY: u64 = 24;
 
-pub const CONNECTOR: Connector = Connector { name: NAME, register, model: None, verify: None };
+pub const CONNECTOR: Connector =
+    Connector { name: NAME, register, model: None, verify: None, manual: manual::MANUAL };
 
 fn register(rt: &mut Runtime, backend: &Shared) {
     let mut module = Module::new();

@@ -30,7 +30,8 @@
               ./Cargo.lock
               ./rustfmt.toml
               ./clippy.toml
-              ./crates
+              ./core
+              ./cli
               ./connectors
               ./examples
             ];
@@ -59,7 +60,8 @@
       /*
         A script as a program. The build runs the generated checks against the given worlds on the
         build machine and fails with them; what comes out is the script, run by the runner built
-        for the machine it is for, and the witness of the checks beside it.
+        for the machine it is for, with the witness of the checks and the manual pages of the
+        functions it calls beside it.
       */
       buildScript =
         pkgs:
@@ -78,6 +80,8 @@
           mkdir -p "$out/bin" "$out/share/rhaitool"
           ${lib.getExe checker} check ${lib.escapeShellArg script} ${worldArgs} \
             > "$out/share/rhaitool/"${lib.escapeShellArg name}.witness.md
+          ${lib.getExe checker} man --for ${lib.escapeShellArg script} \
+            > "$out/share/rhaitool/"${lib.escapeShellArg name}.manual.md
           printf '#!%s run\n' ${lib.escapeShellArg (lib.getExe runner)} > "$out/bin/"${lib.escapeShellArg name}
           cat ${lib.escapeShellArg script} >> "$out/bin/"${lib.escapeShellArg name}
           chmod +x "$out/bin/"${lib.escapeShellArg name}

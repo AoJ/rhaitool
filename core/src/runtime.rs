@@ -235,7 +235,7 @@ impl<'a> CallSite<'a> {
 }
 
 /// `zfs::get(_, _) -> …` to `("zfs::get", 2)`.
-fn name_and_arity(signature: &str) -> Option<(String, usize)> {
+pub(crate) fn name_and_arity(signature: &str) -> Option<(String, usize)> {
     let (name, rest) = signature.split_once('(')?;
     let mut depth = 1_usize;
     let mut commas = 0_usize;

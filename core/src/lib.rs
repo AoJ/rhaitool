@@ -9,6 +9,7 @@ pub mod check;
 pub mod connector;
 pub mod effect;
 pub mod error;
+pub mod manual;
 pub mod mem;
 pub mod mutate;
 pub mod report;

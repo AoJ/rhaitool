@@ -63,3 +63,9 @@ fn a_failure_reported_as_something_it_is_not_is_caught() {
         "a failure is `failed`: {violations:#?}"
     );
 }
+
+#[test]
+fn the_manual_holds_and_is_the_committed_one() {
+    let problems = rhaitool_core::manual::problems(&rhaitool_json::CONNECTOR);
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
