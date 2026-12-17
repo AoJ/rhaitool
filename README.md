@@ -1,12 +1,28 @@
 # rhaitool
 
-Rhai scripts over a closed effect boundary, with generated failure tests. An experiment: the
+Rhai scripts that change a system, and the evidence that they do it safely. An experiment: the
 `dev` branch is where it happens, and nothing here is stable.
 
-A script has no I/O of its own. It reaches the world only through connector functions, and a
-connector reaches it only through a backend. The real backend forks, reads files and reads the
-clock. The in-memory backend answers from a model, which lets `rhaitool check` replay a script
-under every failure each of its calls can meet, without forking anything.
+## Principles
+
+- **Closed effect boundary.** A script has no I/O of its own. It reaches the system only through
+  connector functions, and a connector only through a backend.
+- **Fault injection.** Every call a script makes is replayed with every failure it can meet.
+- **Idempotence.** A second run makes no change.
+- **Convergence.** The run after a failure ends in the same state as a run that never failed.
+- **Fail closed.** Nothing is changed after a read fails, and a failure is reported as what it
+  was: a timeout is a timeout.
+- **Read back after a failed change.** A change that failed or timed out may have happened anyway.
+  The connector reads again before it reports, and success after a failure counts only then.
+- **Every condition tested.** Each condition in a script is changed in turn, and some test world
+  has to notice.
+- **Verified models.** The in-memory model of each tool is compared with the real tool, answer for
+  answer.
+- **Restricted language.** What would hide a failure or a call from these checks does not compile.
+- **A witness for everything.** Each script and each connector function comes with a report of
+  what was tested and how it ended.
+
+## A script
 
 ```rust
 let config = json::read("/etc/storage.json");
@@ -23,56 +39,43 @@ for volume in config.volumes {
 }
 ```
 
-What `check` did with that script is in [`examples/zfs_volumes.witness.md`](examples/zfs_volumes.witness.md).
-How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
+Its witness is [`examples/zfs_volumes.witness.md`](examples/zfs_volumes.witness.md); what each
+function it calls promises is in [`connectors/zfs/manual/`](connectors/zfs/manual/) and
+[`connectors/json/manual/`](connectors/json/manual/).
 
 ## Use
 
 ```
-rhaitool run [-v] <script>
-rhaitool check <script> --world <world.json>...     the witness on stdout
-rhaitool verify <connector> <target>           a model against the real tool, e.g. zfs on a pool
+rhaitool run [-v] <script>                       run it against the system
+rhaitool check <script> --world <world.json>...  the generated tests; the witness on stdout
+rhaitool man <function>                          a function's page: its promise and witness
+rhaitool man --for <script>                      the pages of every function a script calls
+rhaitool verify <connector> <target>             a model against the real tool, e.g. zfs on a pool
 ```
 
-`nix develop` is the shell, `nix flake check` the gate. `lib.buildScript` turns a script into a
-program whose build fails when `check` does, with the witness beside it.
+`lib.buildScript` turns a script into a program. Its build fails when `check` does, and the
+witness and the pages of the functions it calls are installed beside it. `nix develop` is the
+shell, `nix flake check` the gate.
 
-## Layout
+## What `check` runs
 
-| path | what it is |
-|---|---|
-| `core/src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
-| `core/src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
-| `core/src/connector.rs` | what a connector hands the rest: its functions, its model, its verify steps |
-| `core/src/mem.rs` | the world: answers from models, records every call, injects one fault |
-| `core/src/check.rs` | the generated runs and the properties they are held to |
-| `core/src/verify.rs` | a model compared with the real tool, step by step |
-| `core/src/report.rs` | the witness |
-| `cli/src/real.rs` | the backend that touches the machine |
-| `cli/src/lib.rs` | the connectors the binary is built with |
-| `connectors/<name>/` | one crate per tool, with its model, verify steps, Rust tests and VM test |
-| `examples/` | scripts that use several connectors, their worlds and witnesses |
+A world is a starting state: the clock, files, and each program's state under its name
+(`"zfs": { "tank": {} }`). For each world:
 
-## What `check` does
+1. a run without faults, which has to succeed, and a second run, which has to change nothing;
+2. for each call of that run and each fault that applies to it, a run with the fault and a run
+   after it;
+3. for each condition of the script, changed, a run without faults.
 
-For each world: one run without faults, one more on the state it left, and for every call of the
-first run and every fault that applies to it, a faulted run followed by a run without faults.
+The faults: the call does not run, and the answer is permission denied, empty output, garbled
+output, a timeout, an unexpected exit status, a failure, or an interruption. Or a change runs and
+then fails or times out, or runs in part and fails, where the tool's model knows how.
 
-Faults: permission denied, empty output, garbled output, timeout, unexpected exit status, failure,
-interrupted.
-
-Properties:
-
-- the run without faults succeeds, and a second run is a no-op;
-- a faulted run never reports success, and fails with the code the fault calls for;
-- after a *read* fails, no *mutating* call is made;
-- the run after a faulted run succeeds and ends in the same state as the run without faults;
-- every node of the script that is not a constant is executed by at least one run.
-
-A world sets the clock, the files, and each program's state under the program's name
-(`"zfs": { "tank": {} }`) in the shape its model reads. A key no model owns, or a state its model
-cannot read, fails the check. A branch that depends on any of them needs a world that reaches it,
-or the build fails naming the line.
+A run with a fault has to end in an error with the code the fault calls for, or in success after
+reading back, in the state wanted. It makes no change after a failed read and no call after an
+interruption. The run after it has to end where the run without faults ended. A changed condition
+has to call, print, fail or leave something differently in some world. Every part of the script
+has to run in some world.
 
 ## Errors
 
@@ -108,6 +111,15 @@ interpolation, and `sleep`, `timestamp` and `exit`, which are not there.
 At run time: a map property that does not exist, `()` joined into text with `+`, more than a
 million operations, and every failure a connector reports.
 
+## Layout
+
+| path | what it is |
+|---|---|
+| `core/` | the engine, the effect boundary, the in-memory backend, `check`, the witness, manual pages |
+| `cli/` | the `rhaitool` binary: the real backend and the list of connectors it is built with |
+| `connectors/<name>/` | one crate per tool: its functions, model, verify steps, manual, Rust and VM tests |
+| `examples/` | scripts that use several connectors, their worlds and witnesses |
+
 ## Where it stands
 
 Measured, Rhai 1.27.0, OpenZFS as in nixpkgs of `flake.lock`:
@@ -124,15 +136,22 @@ Measured, Rhai 1.27.0, OpenZFS as in nixpkgs of `flake.lock`:
   clock counted as state a script leaves behind, and constants counted as nodes to execute.
 - A connector that takes "could not find out" for "is not there" is caught with no test written
   for it (`connectors/zfs/tests/zfs.rs`).
-- The example: 256 runs over two worlds, about three seconds unoptimised.
+- The example: 283 runs over two worlds, about three seconds unoptimised.
+- **Changed conditions find what coverage did not.** Worlds at noon, 23:00 and 3:00 run every part
+  of `hour >= 22 || hour < 6`, yet `>= 22` and `< 6` are untested until worlds at 22:00 and 6:00
+  are added (`connectors/clock/tests/clock.rs`).
+- `ensure_dataset` holds under every fault for 48 random dataset trees and targets (proptest).
+- Every zfs change that ran and then failed or timed out is read back and finished.
 
 Not done, or known to be weak:
 
-- **Coverage is by node, not by outcome.** `hour >= 22 || hour < 6` counts as covered once both
-  sides were *evaluated*; nothing requires `hour < 6` to have been true. Mutating the script's
-  conditions and expecting a check to fail is what would.
-- **A fault on a mutating call means "nothing happened".** A mutation that took effect and then
-  reported failure is not generated.
+- **A partial change is generated only where a model has one**, and the zfs model has none: the
+  partial failures of real zfs (created, then not mounted) are about mounting, which it does not
+  model.
+- **Changed conditions are operators only.** Arithmetic, string comparisons by function and loop
+  bounds are not changed.
+- **The model is held to zfs by 36 fixed steps.** Random command sequences against the real zfs,
+  as the property tests already run them against the model, are not there.
 - **A timeout reaches the process group, not further.** A descendant that moved to another
   session survives; only a cgroup holds those. The same goes for commands left running when
   rhaitool itself is killed.
@@ -145,3 +164,5 @@ Not done, or known to be weak:
 - Coverage stands on Rhai's debugger interface, which Rhai marks as volatile.
 - `lib.buildScript` does not pin the programs a connector calls; they come from `PATH`.
 - Budgets are constants in the connectors.
+
+How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
