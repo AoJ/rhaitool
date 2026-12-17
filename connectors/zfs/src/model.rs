@@ -106,3 +106,68 @@ fn value_of(datasets: &Datasets, ds: &str, prop: &str) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::model;
+    use crate::{Datasets, canonical};
+    use proptest::prelude::*;
+
+    fn name() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(vec!["a", "b"]), 0..3)
+            .prop_map(|parts| std::iter::once("tank").chain(parts).collect::<Vec<_>>().join("/"))
+    }
+
+    fn command() -> impl Strategy<Value = Vec<String>> {
+        let value = prop::sample::select(vec!["none", "1G", "2048M", "bogus"]);
+        let mountpoint = prop::sample::select(vec!["none", "/srv/x", "legacy"]);
+        prop_oneof![
+            name().prop_map(|ds| vec!["list".into(), "-H".into(), "-o".into(), "name".into(), ds]),
+            (name(), mountpoint).prop_map(|(ds, m)| vec![
+                "create".into(),
+                "-o".into(),
+                format!("mountpoint={m}"),
+                ds
+            ]),
+            (name(), value.clone()).prop_map(|(ds, v)| vec![
+                "set".into(),
+                format!("quota={v}"),
+                ds
+            ]),
+            name().prop_map(|ds| ["get", "-Hp", "-o", "value", "quota"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain([ds])
+                .collect()),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn the_model_keeps_its_invariants(commands in prop::collection::vec(command(), 1..20)) {
+            let mut datasets = Datasets::from([("tank".to_string(), Default::default())]);
+            for args in &commands {
+                let before = datasets.clone();
+                let out = model(&mut datasets, args).expect("the model knows every command here");
+                if out.status != 0 {
+                    prop_assert_eq!(&datasets, &before, "a refused command changed nothing: {:?}", args);
+                }
+                for ds in datasets.keys() {
+                    if let Some((parent, _)) = ds.rsplit_once('/') {
+                        prop_assert!(datasets.contains_key(parent), "{} without {}", ds, parent);
+                    }
+                }
+                let words: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let (["set", assignment, ds], 0) = (words.as_slice(), out.status) {
+                    let (prop, value) = assignment.split_once('=').unwrap_or_default();
+                    let get = ["get", "-Hp", "-o", "value", prop, ds].map(str::to_string);
+                    let read = model(&mut datasets, &get).expect("get");
+                    let wanted = canonical(prop, value).unwrap_or_default();
+                    let got = String::from_utf8_lossy(&read.stdout).trim().to_string();
+                    prop_assert_eq!(got, wanted);
+                }
+            }
+        }
+    }
+}

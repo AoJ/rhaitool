@@ -207,3 +207,71 @@ fn the_manual_holds_and_is_the_committed_one() {
     let problems = rhaitool_core::manual::problems(&rhaitool_zfs::CONNECTOR);
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
+
+mod any_world {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::{Map as Json, Value, json};
+
+    const NAMES: [&str; 6] = ["tank/a", "tank/b", "tank/a/x", "tank/a/y", "tank/b/x", "tank/a/x/z"];
+
+    fn properties() -> impl Strategy<Value = Json<String, Value>> {
+        let mountpoint = prop::option::of(prop::sample::select(vec!["none", "/srv/p", "/srv/q"]));
+        let quota = prop::option::of(prop::sample::select(vec!["none", "1G", "2G"]));
+        (mountpoint, quota).prop_map(|(m, q)| {
+            let mut props = Json::new();
+            props.extend(m.map(|m| ("mountpoint".to_string(), json!(m))));
+            props.extend(q.map(|q| ("quota".to_string(), json!(q))));
+            props
+        })
+    }
+
+    /// A pool and some of the datasets below it, each with its parent.
+    fn world() -> impl Strategy<Value = Value> {
+        prop::collection::vec((prop::bool::ANY, properties()), NAMES.len()).prop_map(|picked| {
+            let mut zfs = Json::new();
+            zfs.insert("tank".into(), json!({}));
+            for (name, (there, props)) in NAMES.iter().zip(picked) {
+                let parent = name.rsplit_once('/').map_or("", |(parent, _)| parent);
+                if there && zfs.contains_key(parent) {
+                    zfs.insert(name.to_string(), Value::Object(props));
+                }
+            }
+            json!({ "zfs": zfs })
+        })
+    }
+
+    fn literal(props: &Json<String, Value>) -> String {
+        let pairs: Vec<String> = props
+            .iter()
+            .map(|(k, v)| format!("{k}: \"{}\"", v.as_str().unwrap_or_default()))
+            .collect();
+        format!("#{{ {} }}", pairs.join(", "))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+        #[test]
+        fn ensure_dataset_holds_in_any_world(
+            world in world(),
+            target in prop::sample::select(NAMES.to_vec()),
+            wanted in properties(),
+        ) {
+            let script = format!("zfs::ensure_dataset(\"{target}\", {});", literal(&wanted));
+            let parent = target.rsplit_once('/').map_or("", |(parent, _)| parent);
+            let parent_there = world.get("zfs").and_then(|zfs| zfs.get(parent)).is_some();
+            let world: World = serde_json::from_value(world).expect("world");
+            let report = check(&script, &[("w".to_string(), world)], &[CONNECTOR]).expect("compiles");
+            let violations = report.violations();
+            if parent_there {
+                prop_assert!(violations.is_empty(), "{script}: {violations:#?}");
+            } else {
+                prop_assert!(
+                    violations.len() == 1 && violations.iter().all(|v| v.contains("not_found")),
+                    "{script}: {violations:#?}"
+                );
+            }
+        }
+    }
+}

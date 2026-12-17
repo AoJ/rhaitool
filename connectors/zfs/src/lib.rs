@@ -288,7 +288,8 @@ fn bytes(value: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::bytes;
+    use super::{bytes, canonical, dataset_name, property_name, property_value};
+    use proptest::prelude::*;
 
     #[test]
     fn sizes_are_exact_or_refused() {
@@ -302,5 +303,42 @@ mod tests {
         assert_eq!(bytes("1GB"), None);
         assert_eq!(bytes("G"), None);
         assert_eq!(bytes(""), None);
+    }
+
+    const UNITS: [(&str, u32); 7] =
+        [("", 0), ("K", 10), ("M", 20), ("G", 30), ("T", 40), ("P", 50), ("E", 60)];
+
+    proptest! {
+        #[test]
+        fn a_size_is_its_number_times_its_unit(n in 0_u64..1 << 20, unit in 0_usize..7) {
+            let (suffix, shift) = UNITS.get(unit).copied().unwrap_or_default();
+            let expected = n.checked_mul(1 << shift);
+            prop_assert_eq!(bytes(&format!("{n}{suffix}")), expected);
+        }
+
+        #[test]
+        fn canonical_is_what_it_gives_back(value in "[0-9]{1,6}[KMGT]?|none") {
+            let once = canonical("quota", &value).unwrap_or_default();
+            prop_assert_eq!(canonical("quota", &once).ok(), Some(once.clone()));
+        }
+
+        #[test]
+        fn an_accepted_name_cannot_be_read_as_an_option(name in "\\PC{0,12}") {
+            if dataset_name(&name).is_ok() {
+                prop_assert!(!name.starts_with('-'));
+                prop_assert!(!name.chars().any(|c| c.is_whitespace() || c.is_control()));
+                prop_assert!(!name.contains("//") && !name.ends_with('/'));
+            }
+            if property_name(&name).is_ok() {
+                prop_assert!(!name.starts_with('-') && !name.contains('='));
+            }
+        }
+
+        #[test]
+        fn an_accepted_value_is_one_line(value in "\\PC{0,12}|.{0,3}\n.{0,3}") {
+            if property_value("mountpoint", &value).is_ok() {
+                prop_assert!(!value.is_empty() && !value.chars().any(char::is_control));
+            }
+        }
     }
 }
