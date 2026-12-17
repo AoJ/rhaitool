@@ -8,6 +8,7 @@
 pub mod check;
 pub mod connector;
 pub mod effect;
+pub mod error;
 pub mod mem;
 pub mod report;
 pub mod runtime;

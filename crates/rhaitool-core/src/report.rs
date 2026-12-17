@@ -1,12 +1,11 @@
 //! The witness of a check as Markdown: what the script calls, what each run was put through, and
 //! how each ended.
 
-use crate::check::{Report, WorldReport};
+use crate::check::{Outcome, Report, WorldReport};
 use crate::effect::{Fault, Kind};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-const HELD: &str = "held";
 const BROKEN: &str = "**BROKEN**";
 const NOT_APPLICABLE: &str = "–";
 
@@ -57,10 +56,11 @@ pub fn witness(script: &str, report: &Report) -> String {
     let _ = writeln!(out, "\n## What a cell means\n");
     let _ = writeln!(
         out,
-        "`{HELD}`: with that fault in place of the call's answer, the script failed, made no \
-         mutating call after a failed read, and the next run without faults succeeded and ended \
-         in the same state as a run that never saw the fault. `{NOT_APPLICABLE}`: the fault does \
-         not apply to the call."
+        "A code: with that fault in place of the call's answer, the script failed with that code, \
+         which is the code the fault calls for; it made no mutating call after a failed read; \
+         and the next run without faults succeeded and ended in the same state as a run that \
+         never saw the fault. `{BROKEN}`: one of these did not hold, see Violations. \
+         `{NOT_APPLICABLE}`: the fault does not apply to the call."
     );
     out
 }
@@ -93,7 +93,9 @@ fn world_section(out: &mut String, world: &WorldReport) {
             .iter()
             .map(|fault| match call.faults.iter().find(|(applied, _)| applied == fault) {
                 None => NOT_APPLICABLE,
-                Some((_, problems)) if problems.is_empty() => HELD,
+                Some((_, Outcome { code: Some(code), problems })) if problems.is_empty() => {
+                    code.as_str()
+                }
                 Some(_) => BROKEN,
             })
             .collect();

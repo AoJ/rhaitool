@@ -3,6 +3,7 @@
 
 use rhaitool_core::connector::register_all;
 use rhaitool_core::effect::Shared;
+use rhaitool_core::error::Code;
 use rhaitool_core::mem::{MemBackend, World};
 use rhaitool_core::runtime::Runtime;
 use std::cell::RefCell;
@@ -19,7 +20,7 @@ fn runtime() -> Runtime {
 fn compile_error(source: &str) -> String {
     match runtime().compile(source) {
         Ok(_) => panic!("compiled: {source}"),
-        Err(why) => why,
+        Err(why) => why.to_string(),
     }
 }
 
@@ -27,7 +28,40 @@ fn run(source: &str) -> Result<(), String> {
     let rt = runtime();
     let script =
         rt.compile(source).unwrap_or_else(|why| panic!("does not compile: {source}: {why}"));
-    rt.run(&script)
+    rt.run(&script).map_err(|error| error.to_string())
+}
+
+fn code_of(source: &str) -> Code {
+    let rt = runtime();
+    match rt.compile(source).and_then(|script| rt.run(&script)) {
+        Ok(()) => panic!("succeeded: {source}"),
+        Err(error) => error.code,
+    }
+}
+
+#[test]
+fn every_failure_has_its_code() {
+    assert_eq!(code_of("let a = b;"), Code::Compile);
+    assert_eq!(code_of("zfs::nope();"), Code::Compile);
+    assert_eq!(code_of("throw \"stop\";"), Code::Script);
+    assert_eq!(code_of("let m = #{}; print(m.a);"), Code::Script);
+    assert_eq!(code_of("fn f() { throw \"inner\"; } f();"), Code::Script);
+    assert_eq!(code_of("zfs::ensure_dataset(\"-r\", #{});"), Code::InvalidArgument);
+    assert_eq!(code_of("let c = json::read(\"/nothing\");"), Code::NotFound);
+    assert_eq!(code_of("zfs::ensure_dataset(\"tank/a\", #{});"), Code::NotFound);
+    assert_eq!(code_of("fn f() { zfs::ensure_dataset(\"tank/a\", #{}); } f();"), Code::NotFound);
+}
+
+#[test]
+fn a_failure_says_where_in_the_script() {
+    let rt = runtime();
+    let script = rt.compile("let a = 1;\n\n  zfs::ensure_dataset(\"tank/a\", #{});").unwrap();
+    let error = rt.run(&script).unwrap_err();
+    assert_eq!((error.site.line, error.code), (3, Code::NotFound));
+    assert_eq!(
+        error.to_string(),
+        "3:8: not_found: zfs create tank/a: its parent tank does not exist"
+    );
 }
 
 #[test]

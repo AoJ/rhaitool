@@ -93,15 +93,16 @@ In force:
   "the run is not deterministic" when a replay takes a different path.
 - **One place per fact.** A tool's exit codes and messages are known in its connector and nowhere
   else; its model sits in the same file.
+- **One error shape.** Every failure, from a connector to the command line, is an
+  `error::Error`: a `Code` from a small fixed set and a message. The code is for whatever sorts
+  and counts failures (the checks, the witness, a log); the message is for whoever reads them. A
+  script cannot branch on either, since `try` is disabled. A new code is added only when a
+  reader would act differently on it.
 - **Comments say why, or are not written.** A doc comment states what a caller cannot see from the
   signature. Nothing narrates the code or its history.
 
 Open:
 
-- **Errors are strings.** A connector's failure reaches the script as text. The playbook's error
-  envelope (a small fixed set of codes plus a message) is the target: `absent`, `denied`,
-  `timeout`, `invalid_answer`, `refused`. A script should not branch on it, since `try` is
-  disabled, but the witness and the logs should.
 - **Newtypes for units.** Deadlines are `Duration`. Sizes are bare `u64` bytes.
 - **`#[non_exhaustive]`** on `Fault`, `Failure`, `Op`: wanted once anything outside this
   repository matches on them.
@@ -125,7 +126,11 @@ These are the rules a connector is reviewed against. `connector/zfs.rs` is the r
 6. **The model answers only what it knows.** For any other command it answers nothing, and a
    check that meets that is a failed check.
 7. **A function whose only purpose is its answer is registered `must_use`.**
-8. **The tool runs in the C locale**, and a reply's text is matched only where its exit code does
+8. **A failure is reported as what it was.** `check` compares the code a script failed with
+   against the fault that was injected; a timeout reported as `refused` is a violation. Where the
+   tool has no exit code for a case (zfs and "permission denied"), the connector classifies by the
+   message, and conformance pins the message.
+9. **The tool runs in the C locale**, and a reply's text is matched only where its exit code does
    not tell the cases apart. Conformance pins that text.
 
 ## 9. Left out of the playbook
@@ -145,7 +150,8 @@ These are the rules a connector is reviewed against. `connector/zfs.rs` is the r
 [ ] nix flake check passes
 [ ] a new refusal of the engine has a test in tests/runtime.rs
 [ ] a new property of check has a test that breaks it
-[ ] a new or changed connector function: validated arguments, declared calls, model beside it,
+[ ] a new or changed connector function: validated arguments, declared calls, a code for every
+    failure, model beside it,
     steps added to conformance, VM test green
 [ ] the witness was regenerated and its diff read
 [ ] no new #[allow] without a reason; no new dependency without one in the commit message

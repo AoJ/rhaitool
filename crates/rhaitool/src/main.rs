@@ -5,6 +5,7 @@ use rhaitool::real::RealBackend;
 use rhaitool_core::check::check;
 use rhaitool_core::connector::register_all;
 use rhaitool_core::effect::Shared;
+use rhaitool_core::error::Error;
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
 use rhaitool_core::runtime::Runtime;
@@ -45,14 +46,22 @@ fn name_of(path: &str) -> String {
     name.unwrap_or(path).to_string()
 }
 
+/// `volumes.rhai:3:6: timeout: zfs list -H -o name tank: timed out`
+fn located(path: &str, error: &Error) -> String {
+    match error.site.line {
+        0 => format!("{path}: {error}"),
+        _ => format!("{path}:{error}"),
+    }
+}
+
 fn run_script(path: &str, verbose: bool) -> Result<(), String> {
     let source = read(path)?;
     let log: Option<fn(&str)> = verbose.then_some(|line| eprintln!("rhaitool: {line}"));
     let backend: Shared = Rc::new(RefCell::new(RealBackend { log }));
     let mut rt = Runtime::new();
     register_all(&mut rt, &backend);
-    let script = rt.compile(&source).map_err(|e| format!("{path}: {e}"))?;
-    rt.run(&script).map_err(|e| format!("{path}: {e}"))
+    let script = rt.compile(&source).map_err(|e| located(path, &e))?;
+    rt.run(&script).map_err(|e| located(path, &e))
 }
 
 fn check_script(path: &str, args: &[&str]) -> Result<(), String> {
@@ -65,7 +74,7 @@ fn check_script(path: &str, args: &[&str]) -> Result<(), String> {
         worlds.push((name_of(world_path), world));
     }
 
-    let report = check(&source, &worlds, &register_all).map_err(|e| format!("{path}: {e}"))?;
+    let report = check(&source, &worlds, &register_all).map_err(|e| located(path, &e))?;
     print!("{}", witness(&name_of(path), &report));
     let summary = format!(
         "{path}: {} run(s), {} violation(s), {} node(s) not executed",

@@ -1,5 +1,6 @@
 //! The effect boundary: what a connector may ask of the world, and what the world may answer.
 
+use crate::error::Code;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -140,6 +141,20 @@ impl Fault {
             Self::UnexpectedStatus => "unexpected status",
             Self::Failure => "failure",
             Self::Interrupted => "interrupted",
+        }
+    }
+
+    /// The code a script's failure must carry when this fault is what stopped it.
+    pub fn code(self, call: &Call) -> Code {
+        let exec = matches!(call.op, Op::Exec { .. });
+        match self {
+            Self::PermissionDenied => Code::Denied,
+            Self::EmptyOutput | Self::GarbledOutput => Code::InvalidAnswer,
+            Self::Timeout => Code::Timeout,
+            Self::UnexpectedStatus => Code::Refused,
+            Self::Failure if exec => Code::Refused,
+            Self::Failure => Code::Failed,
+            Self::Interrupted => Code::Interrupted,
         }
     }
 

@@ -3,6 +3,7 @@
 
 use super::{Cx, lift};
 use crate::effect::{Kind, Op, Shared};
+use crate::error::{Code, Error};
 use crate::runtime::Runtime;
 use rhai::{INT, Module, NativeCallContext};
 use std::time::Duration;
@@ -31,12 +32,16 @@ pub fn register(rt: &mut Runtime, backend: Shared) {
     rt.must_use("clock::hour_utc");
 }
 
-pub fn unix(cx: &Cx) -> Result<u64, String> {
+pub fn unix(cx: &Cx) -> Result<u64, Error> {
     let out = cx.call(Kind::Read, Op::Clock, DEADLINE, true)?;
     let text = String::from_utf8_lossy(&out.stdout);
-    text.trim().parse().map_err(|_| format!("clock: {text:?} is not a time"))
+    let not_a_time = |_| Error::new(Code::InvalidAnswer, format!("clock: {text:?} is not a time"));
+    text.trim().parse().map_err(not_a_time)
 }
 
-fn to_int(value: u64) -> Result<INT, String> {
-    INT::try_from(value).map_err(|_| format!("clock: {value} does not fit a script integer"))
+fn to_int(value: u64) -> Result<INT, Error> {
+    let too_big = |_| {
+        Error::new(Code::InvalidAnswer, format!("clock: {value} does not fit a script integer"))
+    };
+    INT::try_from(value).map_err(too_big)
 }

@@ -5,6 +5,7 @@ use rhai::{EvalAltResult, ImmutableString, Map, Module, NativeCallContext};
 use rhaitool_core::check::{Report, check};
 use rhaitool_core::connector::{Cx, clock, json, register_all};
 use rhaitool_core::effect::{Kind, Op, Shared, Site};
+use rhaitool_core::error::{Code, Error};
 use rhaitool_core::mem::World;
 use rhaitool_core::report::witness;
 use rhaitool_core::runtime::Runtime;
@@ -172,5 +173,42 @@ fn a_property_the_model_does_not_know_fails_the_check() {
             .iter()
             .any(|v| v.contains("no model answers `zfs get -Hp -o value compression tank`")),
         "{violations:#?}"
+    );
+}
+
+/// A connector that reports every failure of a read as the same thing.
+fn vague_json(rt: &mut Runtime, backend: &Shared) {
+    let mut module = Module::new();
+    let b = backend.clone();
+    module.set_native_fn("read", move |ctx: NativeCallContext, path: ImmutableString| {
+        let vague = || {
+            let error = rhai::Dynamic::from(Error::new(Code::Failed, "could not read"));
+            Box::new(EvalAltResult::ErrorRuntime(error, ctx.call_position()))
+        };
+        let text = json::read(&Cx::new(&b, "json", Site::default()), &path).map_err(|_| vague())?;
+        ctx.engine().parse_json(&text, true).map_err(|_| vague())
+    });
+    rt.engine.register_static_module("json", module.into());
+}
+
+#[test]
+fn a_failure_reported_as_something_it_is_not_is_caught() {
+    let script = r#"let c = json::read("/etc/x.json"); print(c.a);"#;
+    let world = r#"{ "files": { "/etc/x.json": { "a": 1 } } }"#;
+    let report = check(script, &worlds(&[("x", world)]), &vague_json).unwrap();
+    let violations = report.violations();
+    assert!(
+        violations.iter().any(|v| v.contains("reported as failed, which a timeout is not")),
+        "{violations:#?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("reported as failed, which a permission denied is not")),
+        "{violations:#?}"
+    );
+    assert!(
+        !violations.iter().any(|v| v.contains("x, call 1 `read /etc/x.json`, failure")),
+        "a failure is `failed`: {violations:#?}"
     );
 }

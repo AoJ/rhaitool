@@ -52,6 +52,7 @@ pkgs.testers.runNixOSTest {
         status, out = machine.execute(f"su alice -c 'rhaitool run -v {script}' 2>&1")
         print(out)
         assert status != 0, "the script reported success"
+        assert ": denied: zfs create tank/volume" in out, out
         machine.fail("zfs list tank/volume")
 
     with subtest("the first run makes the volumes"):
@@ -82,7 +83,7 @@ pkgs.testers.runNixOSTest {
         status, out = machine.execute(f"rhaitool run -v {script} 2>&1")
         print(out)
         assert status != 0, "the script reported success"
-        assert "its parent tank does not exist" in out, out
+        assert "not_found: zfs create tank/volume: its parent tank does not exist" in out, out
         assert "mutate" not in out, out
 
     assert "| DIFFERENT |" not in table and "| NO MODEL |" not in table, "the model differs from zfs"

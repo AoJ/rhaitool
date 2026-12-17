@@ -2,6 +2,7 @@
 //! that turn silent mistakes into errors switched on, and the checks Rhai does not make itself.
 
 use crate::effect::Site;
+use crate::error::{Code, Error};
 use rhai::packages::{
     ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage,
     BasicStringPackage, LogicPackage, MoreStringPackage, Package,
@@ -100,24 +101,25 @@ impl Runtime {
         self.must_use.insert(qualified_name.to_string());
     }
 
-    pub fn compile(&self, source: &str) -> Result<Script, String> {
+    pub fn compile(&self, source: &str) -> Result<Script, Error> {
         let shebang = match source.starts_with("#!") {
             true => source.find('\n').unwrap_or(source.len()),
             false => 0,
         };
         let (_, body) = source.split_at(shebang);
         let source = format!("{}{body}", " ".repeat(shebang));
-        let ast = self.engine.compile(&source).map_err(|e| e.to_string())?;
+        let ast =
+            self.engine.compile(&source).map_err(|e| Error::new(Code::Compile, e.to_string()))?;
         self.inspect(ast)
     }
 
-    pub fn run(&self, script: &Script) -> Result<(), String> {
-        self.engine.run_ast(&script.ast).map_err(|e| e.to_string())
+    pub fn run(&self, script: &Script) -> Result<(), Error> {
+        self.engine.run_ast(&script.ast).map_err(|e| envelope(*e))
     }
 
     /// Rhai resolves a function when the call is reached, so a call in a branch not taken is
     /// never looked up. Look every call up now.
-    fn inspect(&self, ast: AST) -> Result<Script, String> {
+    fn inspect(&self, ast: AST) -> Result<Script, Error> {
         let mut known: BTreeSet<(String, usize)> = BTreeSet::new();
         for signature in self.engine.gen_fn_signatures(true) {
             known.extend(name_and_arity(&signature));
@@ -163,9 +165,26 @@ impl Runtime {
 
         match problems.is_empty() {
             true => Ok(Script { ast, connector_calls, nodes }),
-            false => Err(problems.join("\n")),
+            false => Err(Error::new(Code::Compile, problems.join("\n"))),
         }
     }
+}
+
+/// A connector's failure comes out as it went in. Anything else the engine stopped on is the
+/// script's own failure, wherever in a chain of script functions it happened.
+fn envelope(error: EvalAltResult) -> Error {
+    let site = site_of(error.position()).unwrap_or_default();
+    let mut innermost = error;
+    while let EvalAltResult::ErrorInFunctionCall(_, _, inner, _) = innermost {
+        innermost = *inner;
+    }
+    if let EvalAltResult::ErrorRuntime(value, _) = &innermost
+        && let Some(from_connector) = value.clone().try_cast::<Error>()
+    {
+        return from_connector;
+    }
+    innermost.clear_position();
+    Error::new(Code::Script, innermost.to_string()).at(site)
 }
 
 pub(crate) fn site_of(pos: Position) -> Option<Site> {

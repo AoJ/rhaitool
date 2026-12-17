@@ -6,6 +6,7 @@
 
 use super::{Cx, lift};
 use crate::effect::{Kind, Op, Output, Shared};
+use crate::error::{Code, Error};
 use crate::runtime::Runtime;
 use rhai::{ImmutableString, Map, Module, NativeCallContext};
 use std::collections::BTreeMap;
@@ -66,36 +67,38 @@ pub fn register(rt: &mut Runtime, backend: Shared) {
     rt.must_use("zfs::get");
 }
 
-fn properties(map: Map) -> Result<Properties, String> {
+fn properties(map: Map) -> Result<Properties, Error> {
     let mut props = Properties::new();
     for (name, value) in map {
         let text = value.into_immutable_string();
-        let text = text.map_err(|kind| format!("property {name}: a {kind} is not text"))?;
+        let text =
+            text.map_err(|kind| invalid(format!("property {name}: a {kind} is not text")))?;
         props.insert(name.to_string(), text.to_string());
     }
     Ok(props)
 }
 
-pub fn exists(cx: &Cx, ds: &str) -> Result<bool, String> {
+pub fn exists(cx: &Cx, ds: &str) -> Result<bool, Error> {
     dataset_name(ds)?;
     let out = zfs(cx, Kind::Read, true, &["list", "-H", "-o", "name", ds])?;
     match out.status {
         0 if single_line(&out.stdout).as_deref() == Ok(ds) => Ok(true),
-        0 => Err(format!("zfs list {ds}: exit 0 with an answer that is not the dataset's name")),
+        0 => Err(unreadable(&format!("zfs list {ds}"), "exit 0 without the dataset's name")),
         1 if String::from_utf8_lossy(&out.stderr).contains(ABSENT) => Ok(false),
-        _ => Err(describe(&format!("zfs list {ds}"), &out)),
+        _ => Err(refused(&format!("zfs list {ds}"), &out)),
     }
 }
 
 /// The property as `zfs get -p` gives it: sizes in bytes, everything else as set.
-pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, String> {
+pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
     dataset_name(ds)?;
     property_name(prop)?;
+    let what = format!("zfs get {prop} {ds}");
     let out = zfs(cx, Kind::Read, true, &["get", "-Hp", "-o", "value", prop, ds])?;
     if out.status != 0 {
-        return Err(describe(&format!("zfs get {prop} {ds}"), &out));
+        return Err(refused(&what, &out));
     }
-    single_line(&out.stdout).map_err(|why| format!("zfs get {prop} {ds}: {why}"))
+    single_line(&out.stdout).map_err(|why| unreadable(&what, why))
 }
 
 /// The dataset exists and has these properties. A dataset that is missing is created *with*
@@ -104,7 +107,7 @@ pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, String> {
 ///
 /// zfs gives the same reply for a dataset that is absent and for one whose pool is not imported,
 /// so "absent" alone is not grounds to create. The parent has to be there first.
-pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), String> {
+pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error> {
     for (prop, want) in props {
         property_name(prop)?;
         property_value(prop, want)?;
@@ -112,13 +115,15 @@ pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Strin
     if exists(cx, ds)? {
         return props.iter().try_for_each(|(prop, want)| ensure_property(cx, ds, prop, want));
     }
+    let what = format!("zfs create {ds}");
     let Some((parent, _)) = ds.rsplit_once('/') else {
-        return Err(format!(
-            "zfs create {ds}: the pool {ds} is not there, and a pool is not created"
+        return Err(missing(
+            &what,
+            &format!("the pool {ds} is not there, and a pool is not created"),
         ));
     };
     if !exists(cx, parent)? {
-        return Err(format!("zfs create {ds}: its parent {parent} does not exist"));
+        return Err(missing(&what, &format!("its parent {parent} does not exist")));
     }
     let assignments: Vec<String> =
         props.iter().map(|(prop, want)| format!("{prop}={want}")).collect();
@@ -127,12 +132,12 @@ pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Strin
         args.extend(["-o", assignment.as_str()]);
     }
     args.push(ds);
-    mutate(cx, &format!("zfs create {ds}"), &args)
+    mutate(cx, &what, &args)
 }
 
 /// The property has this value; `zfs set` runs only when it does not. Setting a mountpoint to the
 /// value it has still remounts, and fails on a dataset in use.
-pub fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), String> {
+pub fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
     property_value(prop, want)?;
     let have = get(cx, ds, prop)?;
     if canonical(prop, want)? == have {
@@ -142,68 +147,87 @@ pub fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), 
     mutate(cx, &format!("zfs set {assignment} {ds}"), &["set", &assignment, ds])
 }
 
-fn mutate(cx: &Cx, what: &str, args: &[&str]) -> Result<(), String> {
+fn mutate(cx: &Cx, what: &str, args: &[&str]) -> Result<(), Error> {
     let out = zfs(cx, Kind::Mutate, false, args)?;
     match out.status {
         0 => Ok(()),
-        _ => Err(describe(what, &out)),
+        _ => Err(refused(what, &out)),
     }
 }
 
-fn zfs(cx: &Cx, kind: Kind, parses_output: bool, args: &[&str]) -> Result<Output, String> {
+fn zfs(cx: &Cx, kind: Kind, parses_output: bool, args: &[&str]) -> Result<Output, Error> {
     let argv = std::iter::once(NAME).chain(args.iter().copied()).map(str::to_string).collect();
     cx.call(kind, Op::Exec { argv }, DEADLINE, parses_output)
 }
 
-fn describe(what: &str, out: &Output) -> String {
+/// The tool ran and said no. zfs has no exit code for "you may not"; its message is what tells.
+fn refused(what: &str, out: &Output) -> Error {
     let stderr = String::from_utf8_lossy(&out.stderr);
-    format!("{what}: exit {}: {}", out.status, stderr.trim())
+    let code = match stderr.contains("permission denied") {
+        true => Code::Denied,
+        false => Code::Refused,
+    };
+    Error::new(code, format!("{what}: exit {}: {}", out.status, stderr.trim()))
 }
 
-fn single_line(bytes: &[u8]) -> Result<String, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "the answer is not UTF-8".to_string())?;
+fn unreadable(what: &str, why: &str) -> Error {
+    Error::new(Code::InvalidAnswer, format!("{what}: {why}"))
+}
+
+fn missing(what: &str, why: &str) -> Error {
+    Error::new(Code::NotFound, format!("{what}: {why}"))
+}
+
+fn invalid(why: String) -> Error {
+    Error::new(Code::InvalidArgument, why)
+}
+
+fn single_line(bytes: &[u8]) -> Result<String, &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "the answer is not UTF-8")?;
     let line = text.strip_suffix('\n').unwrap_or(text);
     if line.is_empty() || line.chars().any(char::is_control) {
-        return Err("the answer is not one line of text".into());
+        return Err("the answer is not one line of text");
     }
     Ok(line.to_string())
 }
 
-fn dataset_name(ds: &str) -> Result<(), String> {
+fn dataset_name(ds: &str) -> Result<(), Error> {
     let starts_ok = ds.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     let chars_ok = ds.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-/".contains(c));
     let parts_ok = ds.split('/').all(|part| !part.is_empty());
     match starts_ok && chars_ok && parts_ok {
         true => Ok(()),
-        false => Err(format!("{ds:?} is not a dataset name")),
+        false => Err(invalid(format!("{ds:?} is not a dataset name"))),
     }
 }
 
-fn property_name(prop: &str) -> Result<(), String> {
+fn property_name(prop: &str) -> Result<(), Error> {
     let starts_ok = prop.chars().next().is_some_and(|c| c.is_ascii_lowercase());
     let chars_ok =
         prop.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.:-".contains(c));
     match starts_ok && chars_ok {
         true => Ok(()),
-        false => Err(format!("{prop:?} is not a property name")),
+        false => Err(invalid(format!("{prop:?} is not a property name"))),
     }
 }
 
-fn property_value(prop: &str, value: &str) -> Result<(), String> {
+fn property_value(prop: &str, value: &str) -> Result<(), Error> {
     if value.is_empty() || value.chars().any(char::is_control) {
-        return Err(format!("{value:?} is not a value for {prop}"));
+        return Err(invalid(format!("{value:?} is not a value for {prop}")));
     }
     canonical(prop, value).map(drop)
 }
 
 /// The value as `zfs get -p` would give it back.
-fn canonical(prop: &str, value: &str) -> Result<String, String> {
-    match SIZES.contains(&prop) {
-        true => bytes(value).map(|n| n.to_string()).ok_or_else(|| {
-            format!("{value:?} is not a size for {prop}: digits and one of K M G T P E, or none")
-        }),
-        false => Ok(value.to_string()),
+fn canonical(prop: &str, value: &str) -> Result<String, Error> {
+    if !SIZES.contains(&prop) {
+        return Ok(value.to_string());
     }
+    let not_a_size = || {
+        let accepted = "digits and one of K M G T P E, or none";
+        invalid(format!("{value:?} is not a size for {prop}: {accepted}"))
+    };
+    bytes(value).map(|n| n.to_string()).ok_or_else(not_a_size)
 }
 
 /// `none`, `0`, `1048576`, `200G`. Fractions and two-letter units are not taken: zfs rounds them,

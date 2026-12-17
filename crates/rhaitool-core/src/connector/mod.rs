@@ -6,8 +6,9 @@ pub mod json;
 pub mod zfs;
 
 use crate::effect::{Call, Kind, Op, Output, Shared, Site};
+use crate::error::{Code, Error};
 use crate::runtime::Runtime;
-use rhai::{EvalAltResult, NativeCallContext};
+use rhai::{Dynamic, EvalAltResult, NativeCallContext};
 use std::time::Duration;
 
 pub fn register_all(rt: &mut Runtime, backend: &Shared) {
@@ -52,17 +53,23 @@ impl<'a> Cx<'a> {
         op: Op,
         deadline: Duration,
         parses_output: bool,
-    ) -> Result<Output, String> {
+    ) -> Result<Output, Error> {
         let call =
             Call { connector: self.connector, site: self.site, kind, op, deadline, parses_output };
         let answer = self.backend.borrow_mut().call(&call);
-        answer.map_err(|failure| format!("{call}: {failure}"))
+        answer.map_err(|failure| Error::new(Code::from(&failure), format!("{call}: {failure}")))
     }
 }
 
+/// A connector's failure as the script's failure: the script stops, and the error it stops with
+/// carries the code and the position of the call.
 pub(crate) fn lift<T>(
     ctx: &NativeCallContext,
-    r: Result<T, String>,
+    r: Result<T, Error>,
 ) -> Result<T, Box<EvalAltResult>> {
-    r.map_err(|why| Box::new(EvalAltResult::ErrorRuntime(why.into(), ctx.call_position())))
+    r.map_err(|error| {
+        let pos = ctx.call_position();
+        let site = Site { line: pos.line().unwrap_or(0), column: pos.position().unwrap_or(0) };
+        Box::new(EvalAltResult::ErrorRuntime(Dynamic::from(error.at(site)), pos))
+    })
 }

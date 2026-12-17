@@ -62,13 +62,37 @@ interrupted.
 Properties:
 
 - the run without faults succeeds, and a second run is a no-op;
-- a faulted run never reports success;
+- a faulted run never reports success, and fails with the code the fault calls for;
 - after a *read* fails, no *mutating* call is made;
 - the run after a faulted run succeeds and ends in the same state as the run without faults;
 - every node of the script that is not a constant is executed by at least one run.
 
 A world sets the files, the datasets and the clock. A branch that depends on any of them needs a
 world that reaches it, or the build fails naming the line.
+
+## Errors
+
+Every failure has one shape: a code and a message, with the script position where it surfaced.
+
+```
+volumes.rhai:3:6: not_found: zfs create tank/volume: its parent tank does not exist
+```
+
+| code | when |
+|---|---|
+| `compile` | the script does not pass the compile-time checks |
+| `script` | the script itself failed: a `throw`, a missing property, a type, the operation limit |
+| `invalid_argument` | a connector refused an argument before making any call |
+| `not_found` | something the operation needs is not there |
+| `denied` | the system or the tool said the caller may not |
+| `timeout` | the call did not end within its deadline |
+| `interrupted` | the call was ended by a signal |
+| `invalid_answer` | the call ended and its answer is not one the connector can read |
+| `refused` | the tool ran and said no |
+| `failed` | the call could not be made or completed for another reason |
+
+A script cannot catch an error or branch on its code. The codes are for the checks, the witness
+and whatever reads the log.
 
 ## What the engine refuses
 
@@ -111,6 +135,7 @@ Not done, or known to be weak:
 - **A file read has no deadline.**
 - **The model covers what the connector issues.** Encryption, `canmount`, snapshots, zvols and
   mounting are not there, and neither is `zfs set` failing because a dataset is busy.
+- **Every failure exits 1.** The code is in the message on stderr, not in the exit status.
 - A wrong argument *type* is still found only when the call is reached.
 - The discarded-answer check also refuses a reading call used as the value of a block.
 - Coverage stands on Rhai's debugger interface, which Rhai marks as volatile.
