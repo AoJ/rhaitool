@@ -19,6 +19,9 @@ const ABSENT: &str = "dataset does not exist";
 const SIZES: [&str; 6] =
     ["quota", "refquota", "reservation", "refreservation", "recordsize", "volsize"];
 
+/// The properties, besides sizes and user properties, the in-memory zfs answers for.
+const MODELLED: [&str; 3] = ["mountpoint", "canmount", "readonly"];
+
 pub type Properties = BTreeMap<String, String>;
 pub type Datasets = BTreeMap<String, Properties>;
 
@@ -98,6 +101,9 @@ pub fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, String> {
 /// The dataset exists and has these properties. A dataset that is missing is created *with*
 /// them, so it never exists, mounted, at a default it was not meant to have. Its parent is not
 /// created: a parent made in passing would get defaults nobody chose.
+///
+/// zfs gives the same reply for a dataset that is absent and for one whose pool is not imported,
+/// so "absent" alone is not grounds to create. The parent has to be there first.
 pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), String> {
     for (prop, want) in props {
         property_name(prop)?;
@@ -105,6 +111,14 @@ pub fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Strin
     }
     if exists(cx, ds)? {
         return props.iter().try_for_each(|(prop, want)| ensure_property(cx, ds, prop, want));
+    }
+    let Some((parent, _)) = ds.rsplit_once('/') else {
+        return Err(format!(
+            "zfs create {ds}: the pool {ds} is not there, and a pool is not created"
+        ));
+    };
+    if !exists(cx, parent)? {
+        return Err(format!("zfs create {ds}: its parent {parent} does not exist"));
     }
     let assignments: Vec<String> =
         props.iter().map(|(prop, want)| format!("{prop}={want}")).collect();
@@ -234,6 +248,11 @@ pub fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
                 let (prop, value) = assignment.split_once('=')?;
                 props.insert(prop.to_string(), value.to_string());
             }
+            for (prop, value) in &props {
+                if let Some(why) = bad_value(prop, value)? {
+                    return Some(Output::failed(1, format!("cannot create '{ds}': {why}\n")));
+                }
+            }
             let refused =
                 |why: &str| Some(Output::failed(1, format!("cannot create '{ds}': {why}\n")));
             let Some((parent, _)) = ds.rsplit_once('/') else {
@@ -254,9 +273,13 @@ pub fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
         }
         ["set", assignment, ds] => {
             let (prop, value) = assignment.split_once('=')?;
-            Some(match datasets.get_mut(*ds) {
-                None => absent(ds),
-                Some(props) => {
+            let bad = bad_value(prop, value)?;
+            Some(match (datasets.get_mut(*ds), bad) {
+                (None, _) => absent(ds),
+                (Some(_), Some(why)) => {
+                    Output::failed(255, format!("cannot set property for '{ds}': {why}\n"))
+                }
+                (Some(props), None) => {
                     props.insert(prop.to_string(), value.to_string());
                     Output::ok("")
                 }
@@ -264,6 +287,14 @@ pub fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
         }
         _ => None,
     }
+}
+
+/// Why zfs would refuse the value, if it would. The outer `None` is a property this model does
+/// not know, which is not the same as one zfs does not know.
+fn bad_value(prop: &str, value: &str) -> Option<Option<String>> {
+    let modelled = SIZES.contains(&prop) || MODELLED.contains(&prop) || prop.contains(':');
+    let bad = SIZES.contains(&prop) && bytes(value).is_none();
+    modelled.then(|| bad.then(|| format!("bad numeric value '{value}'")))
 }
 
 /// What `zfs get -p` shows: the local value, else what the property inherits or defaults to.

@@ -12,6 +12,7 @@ fn steps(pool: &str) -> Vec<Vec<String>> {
     let a = format!("{pool}/conformance");
     let b = format!("{a}/child");
     let orphan = format!("{pool}/conformance-missing/child");
+    let c = format!("{pool}/conformance-bogus");
     let elsewhere = "rhaitool-no-such-pool/x".to_string();
     fn get<'a>(prop: &'a str, ds: &'a str) -> Vec<&'a str> {
         vec!["get", "-Hp", "-o", "value", prop, ds]
@@ -49,8 +50,9 @@ fn steps(pool: &str) -> Vec<Vec<String>> {
         get("mountpoint", &b),
         vec!["set", "mountpoint=/mnt/rhaitool-conformance", &a],
         vec!["set", "quota=bogus", &a],
-        vec!["set", "nosuchproperty=1", &a],
-        get("nosuchproperty", &a),
+        vec!["create", "-o", "quota=bogus", &c],
+        list(&c),
+        list("rhaitool-no-such-pool"),
         vec!["create", "-o", "mountpoint=none", &elsewhere],
         list(&elsewhere),
         get("quota", &elsewhere),

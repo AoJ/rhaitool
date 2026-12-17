@@ -66,15 +66,15 @@ pkgs.testers.runNixOSTest {
         machine.fail("test -e /tank/volume")
 
     with subtest("the second run changes nothing"):
-        log = machine.succeed(f"rhaitool run -v {script} 2>&1")
-        print(log)
-        assert "mutate" not in log, log
+        run_log = machine.succeed(f"rhaitool run -v {script} 2>&1")
+        print(run_log)
+        assert "mutate" not in run_log, run_log
 
     with subtest("a volume in use keeps its mountpoint untouched"):
         machine.succeed("touch /srv/photos/held")
         machine.succeed("systemd-run --unit=holder --working-directory=/srv/photos sleep infinity")
-        log = machine.succeed(f"rhaitool run -v {script} 2>&1")
-        assert "mutate" not in log, log
+        run_log = machine.succeed(f"rhaitool run -v {script} 2>&1")
+        assert "mutate" not in run_log, run_log
         machine.succeed("test -e /srv/photos/held")
 
     with subtest("a pool that is gone is an error, not a dataset to create"):
@@ -82,6 +82,7 @@ pkgs.testers.runNixOSTest {
         status, out = machine.execute(f"rhaitool run -v {script} 2>&1")
         print(out)
         assert status != 0, "the script reported success"
+        assert "its parent tank does not exist" in out, out
         assert "mutate" not in out, out
 
     assert "| DIFFERENT |" not in table and "| NO MODEL |" not in table, "the model differs from zfs"

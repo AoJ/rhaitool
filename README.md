@@ -4,43 +4,52 @@ Rhai scripts over a closed effect boundary, with generated failure tests. An exp
 `dev` branch is where it happens, and nothing here is stable.
 
 A script has no I/O of its own. It reaches the world only through connector functions, and a
-connector reaches it only through a backend. The real backend forks and reads files. The in-memory
-backend answers from a model, which lets `rhaitool check` replay a script under every failure each
-of its calls can meet, without forking anything.
+connector reaches it only through a backend. The real backend forks, reads files and reads the
+clock. The in-memory backend answers from a model, which lets `rhaitool check` replay a script
+under every failure each of its calls can meet, without forking anything.
 
 ```rust
 let config = json::read("/etc/storage.json");
 
+zfs::ensure_dataset(config.parent, #{ mountpoint: "none" });
+
 for volume in config.volumes {
-    zfs::ensure_dataset(volume.dataset);
-    zfs::ensure_property(volume.dataset, "mountpoint", volume.mountpoint);
+    let dataset = config.parent + "/" + volume.name;
+
+    zfs::ensure_dataset(dataset, #{ mountpoint: volume.mountpoint });
     if volume.quota != () {
-        zfs::ensure_property(volume.dataset, "quota", volume.quota);
+        zfs::ensure_property(dataset, "quota", volume.quota);
     }
 }
 ```
+
+What `check` did with that script is in [`examples/volumes.witness.md`](examples/volumes.witness.md).
+How code is written here is in [`RUST_BEST_PRACTICE.md`](RUST_BEST_PRACTICE.md).
 
 ## Use
 
 ```
 rhaitool run [-v] <script>
-rhaitool check <script> --world <world.json>...
+rhaitool check <script> --world <world.json>...     the witness on stdout
+rhaitool conformance zfs <pool>                     the zfs model against the zfs on this machine
 ```
 
-`nix develop` gives cargo, clippy and rustfmt. `nix flake check` builds the runner, runs its tests
-and builds the example through `lib.mkRhaiTool`, which fails the build when `check` fails and
-produces the script as a program.
+`nix develop` is the shell, `nix flake check` the gate. `lib.buildScript` turns a script into a
+program whose build fails when `check` does, with the witness beside it.
 
 ## Layout
 
 | path | what it is |
 |---|---|
-| `src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
-| `src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
-| `src/backend/real.rs` | forks with a deadline, reads files |
-| `src/backend/mem.rs` | answers from a world, records every call, injects one fault |
-| `src/connector/` | one module per external tool: its script functions and its in-memory model |
-| `src/check.rs` | the generated runs and the properties they are held to |
+| `crates/rhaitool-core/src/effect.rs` | the boundary: a call (read or mutate, with a deadline), its answer, the generated faults |
+| `crates/rhaitool-core/src/runtime.rs` | the engine a script runs in, and the compile-time checks Rhai does not make |
+| `crates/rhaitool-core/src/connector/` | one file per tool: its script functions and its in-memory model |
+| `crates/rhaitool-core/src/mem.rs` | the world: answers from models, records every call, injects one fault |
+| `crates/rhaitool-core/src/check.rs` | the generated runs and the properties they are held to |
+| `crates/rhaitool-core/src/report.rs` | the witness |
+| `crates/rhaitool/src/real.rs` | the backend that touches the machine |
+| `crates/rhaitool/src/conformance.rs` | a model compared with the real tool |
+| `nix/zfs-vm.nix` | conformance and the example against a real zfs, in a VM |
 
 ## What `check` does
 
@@ -56,7 +65,10 @@ Properties:
 - a faulted run never reports success;
 - after a *read* fails, no *mutating* call is made;
 - the run after a faulted run succeeds and ends in the same state as the run without faults;
-- every node of the script is executed by at least one run.
+- every node of the script that is not a constant is executed by at least one run.
+
+A world sets the files, the datasets and the clock. A branch that depends on any of them needs a
+world that reaches it, or the build fails naming the line.
 
 ## What the engine refuses
 
@@ -68,32 +80,39 @@ interpolation, and `sleep`, `timestamp` and `exit`, which are not there.
 At run time: a map property that does not exist, `()` joined into text with `+`, more than a
 million operations, and every failure a connector reports.
 
-## Experiment 1: the runtime, a `zfs` connector, generated faults
+## Where it stands
 
-Rhai 1.27.0. 19 tests. The example makes 10 calls, and `check` turns them into 124 runs in about
-two seconds unoptimised.
+Measured, Rhai 1.27.0, OpenZFS as in nixpkgs of `flake.lock`:
 
+- **The model against a real zfs: 36 of 36 steps the same**, exit code, stdout and stderr, error
+  replies included.
+- **The example against a real zfs**: the first run creates, the second makes no mutating call,
+  a mounted volume in use is left alone, a user who may not change the pool gets an error and
+  nothing is created.
+- **The VM found what the model could not.** zfs answers `dataset does not exist` both for a
+  missing dataset and for a pool that is not imported. `ensure_dataset` now requires the parent to
+  exist before it creates, and with the pool exported it stops at a read.
+- **The generated runs found two mistakes in this repository's own code** on their first use: the
+  clock counted as state a script leaves behind, and constants counted as nodes to execute.
 - A connector that takes "could not find out" for "is not there" is caught with no test written
-  for it. `tests/check.rs` registers such a `zfs::ensure_dataset`; `check` reports that it went on
-  to `zfs create` after `zfs list` timed out, and that the script reported success.
-- A branch no world reaches is reported by line and column, and a second world clears it.
-- Three things Rhai's own options did not close were closed in `src/runtime.rs`: the call check
-  walks the AST against the registered functions; `()` joined with `+` is an error once fast
-  operators are off; interpolation is refused because an interpolated `()` cannot be made one.
-- The runner is a 6.5 MiB binary with a 53 MiB closure (glibc and libgcc).
+  for it (`tests/check.rs`).
+- The example: 256 runs over two worlds, about three seconds unoptimised.
 
-Not done, or known to be wrong:
+Not done, or known to be weak:
 
-- The model's `zfs` replies (exit codes, `dataset does not exist`) are written from memory and
-  have not been compared with a real `zfs`.
-- A fault on a mutating call is modelled as "nothing happened". A mutation that took effect and
-  then reported failure is not generated.
-- The clock is the backend's, and only a timeout moves it. A script has no way to read it yet.
-- A wrong argument *type* is still found only when the call is reached. Coverage is what finds it.
+- **Coverage is by node, not by outcome.** `hour >= 22 || hour < 6` counts as covered once both
+  sides were *evaluated*; nothing requires `hour < 6` to have been true. Mutating the script's
+  conditions and expecting a check to fail is what would.
+- **A fault on a mutating call means "nothing happened".** A mutation that took effect and then
+  reported failure is not generated.
+- **A timeout reaches the process group, not further.** A descendant that moved to another
+  session survives; only a cgroup holds those. The same goes for commands left running when
+  rhaitool itself is killed.
+- **A file read has no deadline.**
+- **The model covers what the connector issues.** Encryption, `canmount`, snapshots, zvols and
+  mounting are not there, and neither is `zfs set` failing because a dataset is busy.
+- A wrong argument *type* is still found only when the call is reached.
 - The discarded-answer check also refuses a reading call used as the value of a block.
 - Coverage stands on Rhai's debugger interface, which Rhai marks as volatile.
-- The real backend kills the child it started, not the child's descendants.
-- `zfs::ensure_dataset` creates with default properties and the mountpoint is set afterwards,
-  which mounts the dataset at its default path first. Creation-time properties are missing.
-- `mkRhaiTool` does not pin the programs a connector calls; they come from `PATH`.
+- `lib.buildScript` does not pin the programs a connector calls; they come from `PATH`.
 - Budgets are constants in the connectors.

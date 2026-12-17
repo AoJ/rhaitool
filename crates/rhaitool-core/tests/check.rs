@@ -96,7 +96,10 @@ fn a_world_the_script_cannot_handle_is_a_violation() {
     }"#;
     let report = check(VOLUMES, &worlds(&[("no pool", no_pool)]), &register_all).unwrap();
     let violations = report.violations();
-    assert!(violations.iter().any(|v| v.contains("no such pool 'tank'")), "{violations:#?}");
+    assert!(
+        violations.iter().any(|v| v.contains("its parent tank does not exist")),
+        "{violations:#?}"
+    );
 }
 
 #[test]
@@ -107,7 +110,10 @@ fn a_missing_parent_is_an_error_not_something_made_in_passing() {
     }"#;
     let report = check(VOLUMES, &worlds(&[("no parent", no_parent)]), &register_all).unwrap();
     let violations = report.violations();
-    assert!(violations.iter().any(|v| v.contains("parent does not exist")), "{violations:#?}");
+    assert!(
+        violations.iter().any(|v| v.contains("its parent tank/a does not exist")),
+        "{violations:#?}"
+    );
 }
 
 /// The mistake from the bash this replaces: every reply but success means "not there".
@@ -153,4 +159,18 @@ fn could_not_find_out_taken_for_absent_is_caught() {
     assert!(caught("permission denied", "went on to `zfs create tank/volume`"), "{violations:#?}");
     assert!(caught("timeout", "the script reported success"), "{violations:#?}");
     assert!(witness("volumes.rhai", &report).contains("**BROKEN**"));
+}
+
+#[test]
+fn a_property_the_model_does_not_know_fails_the_check() {
+    let script = r#"zfs::ensure_property("tank", "compression", "zstd");"#;
+    let report =
+        check(script, &worlds(&[("tank", r#"{ "zfs": { "tank": {} } }"#)]), &register_all).unwrap();
+    let violations = report.violations();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("no model answers `zfs get -Hp -o value compression tank`")),
+        "{violations:#?}"
+    );
 }
