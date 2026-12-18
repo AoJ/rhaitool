@@ -43,6 +43,14 @@ pub struct Site {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
     pub connector: &'static str,
+    /// The connector function that made it, `ensure_dataset`; empty for a call no script made.
+    pub function: String,
+    /// Which call of a connector function made it, counted per run: every call that one script
+    /// call causes has the same number.
+    pub invocation: u64,
+    /// What the call is about, named by the connector: `tank/a`, `tank/a quota`. Only a read of
+    /// the same subject can find out how a failed change on it ended.
+    pub subject: String,
     pub site: Site,
     pub kind: Kind,
     pub op: Op,
@@ -88,6 +96,8 @@ pub enum Failure {
     PermissionDenied,
     Timeout,
     Interrupted,
+    /// The answer is larger than the backend keeps; what it kept would be read as all of it.
+    TooLarge(usize),
     Other(String),
 }
 
@@ -98,6 +108,7 @@ impl fmt::Display for Failure {
             Self::PermissionDenied => f.write_str("permission denied"),
             Self::Timeout => f.write_str("timed out"),
             Self::Interrupted => f.write_str("interrupted"),
+            Self::TooLarge(limit) => write!(f, "the answer is larger than {limit} bytes"),
             Self::Other(why) => f.write_str(why),
         }
     }

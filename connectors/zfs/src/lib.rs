@@ -23,8 +23,11 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const ABSENT: &str = "dataset does not exist";
 
 /// Properties `zfs get -p` answers in bytes whatever unit they were set in.
-const SIZES: [&str; 6] =
-    ["quota", "refquota", "reservation", "refreservation", "recordsize", "volsize"];
+const SIZES: [&str; 5] = ["quota", "refquota", "reservation", "refreservation", "recordsize"];
+
+/// The other properties this connector handles. Each one it handles, the model answers for, so a
+/// property is added here together with its model.
+const OTHERS: [&str; 3] = ["mountpoint", "canmount", "readonly"];
 
 type Properties = BTreeMap<String, String>;
 type Datasets = BTreeMap<String, Properties>;
@@ -46,10 +49,11 @@ fn register(rt: &mut Runtime) {
 pub mod functions {
     use rhai::Map;
 
-    /// `true` when the dataset is there, `false` only when zfs answers that it does not exist.
-    /// Any other answer stops the script with an error: not being able to find out is never
-    /// taken for absent. zfs gives the same answer for a pool that is not imported, which is why
-    /// `ensure_dataset` asks about the parent before it creates.
+    /// `true` when the filesystem is there, `false` only when zfs answers that nothing by that
+    /// name exists. Any other answer stops the script with an error: not being able to find out
+    /// is never taken for absent, and a volume by that name is not the filesystem asked about.
+    /// zfs gives the same answer for a pool that is not imported, which is why `ensure_dataset`
+    /// asks about the parent before it creates.
     ///
     /// A dataset that is there:
     /// ```rhai
@@ -67,8 +71,8 @@ pub mod functions {
         lift(&ctx, super::exists(&Cx::of(&ctx, NAME)?, dataset))
     }
 
-    /// The property as `zfs get -p` gives it: sizes in bytes, everything else as set or
-    /// inherited.
+    /// The property of a filesystem as `zfs get -p` gives it: sizes in bytes, everything else as
+    /// set or inherited. A filesystem that is not there is `not_found`.
     ///
     /// A size, in bytes:
     /// ```rhai
@@ -93,8 +97,10 @@ pub mod functions {
     /// When it returns, the dataset exists with these properties. A missing dataset is created
     /// with them in one command, never with defaults first; an existing one has a property set
     /// only where it differs. The parent has to exist: nothing is created in passing, and a
-    /// pool that is gone is `not_found`, not a dataset to create. When the create fails or
-    /// times out, the dataset is read again and finished if it is there.
+    /// pool that is gone is `not_found`, not a dataset to create. A volume by that name is
+    /// `refused`. Success is acknowledged: zfs answers a change only after making it, so its
+    /// exit status is taken at its word. When the create fails or times out, the dataset is read
+    /// again and finished if it is there.
     ///
     /// A dataset that is not there:
     /// ```rhai
@@ -124,10 +130,12 @@ pub mod functions {
         lift(&ctx, super::ensure_dataset(&Cx::of(&ctx, NAME)?, dataset, &properties))
     }
 
-    /// When it returns, the property has the value, compared as zfs gives it back (`200G` is
-    /// `214748364800`). `zfs set` runs only on a difference; when it fails or times out, the
-    /// property is read again and the value it has decides. A size zfs would round (`1.5G`,
-    /// `1GB`) is refused before any call.
+    /// When it returns, the filesystem's property has the value, compared as zfs gives it back
+    /// (`200G` is `214748364800`). `zfs set` runs only on a difference. Success is acknowledged:
+    /// zfs answers a change only after making it, so its exit status is taken at its word. When
+    /// it fails or times out, the property is read again and the value it has decides. A size zfs
+    /// would round (`1.5G`, `1GB`), or a property this connector does not handle, is refused
+    /// before any call.
     ///
     /// A property that differs:
     /// ```rhai
@@ -171,21 +179,42 @@ fn properties(map: Map) -> Result<Properties, Error> {
 
 fn exists(cx: &Cx, ds: &str) -> Result<bool, Error> {
     dataset_name(ds)?;
-    let out = zfs(cx, Kind::Read, true, &["list", "-H", "-o", "name", ds])?;
+    let what = format!("zfs list {ds}");
+    let out = zfs(cx, Kind::Read, ds, true, &["list", "-H", "-o", "name,type", ds])?;
     match out.status {
-        0 if single_line(&out.stdout).as_deref() == Ok(ds) => Ok(true),
-        0 => Err(unreadable(&format!("zfs list {ds}"), "exit 0 without the dataset's name")),
+        0 => match two_fields(&out.stdout) {
+            Some((name, kind)) if name == ds && kind == "filesystem" => Ok(true),
+            Some((name, kind)) if name == ds => Err(Error::new(
+                Code::Refused,
+                format!("{what}: {ds} is a {kind}, not a filesystem"),
+            )),
+            _ => Err(unreadable(&what, "exit 0 without the dataset's name and type")),
+        },
         1 if String::from_utf8_lossy(&out.stderr).contains(ABSENT) => Ok(false),
-        _ => Err(refused(&format!("zfs list {ds}"), &out)),
+        _ => Err(refused(&what, &out)),
     }
 }
 
-/// The property as `zfs get -p` gives it: sizes in bytes, everything else as set.
+/// The filesystem is there; one that is not is `not_found` for `what`.
+fn filesystem(cx: &Cx, ds: &str, what: &str) -> Result<(), Error> {
+    match exists(cx, ds)? {
+        true => Ok(()),
+        false => Err(missing(what, &format!("{ds} does not exist"))),
+    }
+}
+
 fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
     dataset_name(ds)?;
     property_name(prop)?;
+    filesystem(cx, ds, &format!("zfs get {prop} {ds}"))?;
+    value(cx, ds, prop)
+}
+
+/// The property as `zfs get -p` gives it: sizes in bytes, everything else as set.
+fn value(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
     let what = format!("zfs get {prop} {ds}");
-    let out = zfs(cx, Kind::Read, true, &["get", "-Hp", "-o", "value", prop, ds])?;
+    let subject = format!("{ds} {prop}");
+    let out = zfs(cx, Kind::Read, &subject, true, &["get", "-Hp", "-o", "value", prop, ds])?;
     if out.status != 0 {
         return Err(refused(&what, &out));
     }
@@ -204,7 +233,7 @@ fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error> {
         property_value(prop, want)?;
     }
     if exists(cx, ds)? {
-        return props.iter().try_for_each(|(prop, want)| ensure_property(cx, ds, prop, want));
+        return props.iter().try_for_each(|(prop, want)| set_property(cx, ds, prop, want));
     }
     let what = format!("zfs create {ds}");
     let Some((parent, _)) = ds.rsplit_once('/') else {
@@ -224,30 +253,38 @@ fn ensure_dataset(cx: &Cx, ds: &str, props: &Properties) -> Result<(), Error> {
     }
     args.push(ds);
     let finish = || match exists(cx, ds)? {
-        true => props.iter().try_for_each(|(prop, want)| ensure_property(cx, ds, prop, want)),
+        true => props.iter().try_for_each(|(prop, want)| set_property(cx, ds, prop, want)),
         false => Err(missing(&what, "the dataset is not there")),
     };
-    mutate(cx, &what, &args, finish)
+    mutate(cx, ds, &what, &args, finish)
 }
 
-/// The property has this value; `zfs set` runs only when it does not. Setting a mountpoint to the
-/// value it has still remounts, and fails on a dataset in use.
 fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
+    dataset_name(ds)?;
+    property_name(prop)?;
     property_value(prop, want)?;
-    let have = get(cx, ds, prop)?;
+    filesystem(cx, ds, &format!("zfs set {prop}={want} {ds}"))?;
+    set_property(cx, ds, prop, want)
+}
+
+/// The property of a filesystem that is there has this value; `zfs set` runs only when it does
+/// not. Setting a mountpoint to the value it has still remounts, and fails on a dataset in use.
+fn set_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
+    property_value(prop, want)?;
+    let have = value(cx, ds, prop)?;
     if canonical(prop, want)? == have {
         return Ok(());
     }
     let assignment = format!("{prop}={want}");
     let what = format!("zfs set {assignment} {ds}");
     let finish = || {
-        let now = get(cx, ds, prop)?;
+        let now = value(cx, ds, prop)?;
         match canonical(prop, want)? == now {
             true => Ok(()),
             false => Err(Error::new(Code::Refused, format!("{prop} is {now}"))),
         }
     };
-    mutate(cx, &what, &["set", &assignment, ds], finish)
+    mutate(cx, &format!("{ds} {prop}"), &what, &["set", &assignment, ds], finish)
 }
 
 /// A mutating command whose success is taken at its word. When it does not succeed, it may still
@@ -256,11 +293,12 @@ fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Erro
 /// command's own, whose code stands: a timeout stays a timeout. An interrupted run stops at once.
 fn mutate(
     cx: &Cx,
+    subject: &str,
     what: &str,
     args: &[&str],
     finish: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let failed = match zfs(cx, Kind::Mutate, false, args) {
+    let failed = match zfs(cx, Kind::Mutate, subject, false, args) {
         Ok(out) if out.status == 0 => return Ok(()),
         Ok(out) => refused(what, &out),
         Err(error) if error.code == Code::Interrupted => return Err(error),
@@ -272,9 +310,15 @@ fn mutate(
     })
 }
 
-fn zfs(cx: &Cx, kind: Kind, parses_output: bool, args: &[&str]) -> Result<Output, Error> {
+fn zfs(
+    cx: &Cx,
+    kind: Kind,
+    subject: &str,
+    parses_output: bool,
+    args: &[&str],
+) -> Result<Output, Error> {
     let argv = std::iter::once(NAME).chain(args.iter().copied()).map(str::to_string).collect();
-    cx.call(kind, Op::Exec { argv }, DEADLINE, parses_output)
+    cx.call(kind, subject, Op::Exec { argv }, DEADLINE, parses_output)
 }
 
 /// The tool ran and said no. zfs has no exit code for "you may not"; its message is what tells.
@@ -308,6 +352,14 @@ fn single_line(bytes: &[u8]) -> Result<String, &'static str> {
     Ok(line.to_string())
 }
 
+/// `name\ttype\n`, as `zfs list -H -o name,type` gives one dataset.
+fn two_fields(bytes: &[u8]) -> Option<(&str, &str)> {
+    let line = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
+    let (first, second) = line.split_once('\t')?;
+    let clean = |field: &str| !field.is_empty() && !field.chars().any(char::is_control);
+    (clean(first) && clean(second)).then_some((first, second))
+}
+
 fn dataset_name(ds: &str) -> Result<(), Error> {
     let starts_ok = ds.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     let chars_ok = ds.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-/".contains(c));
@@ -318,14 +370,21 @@ fn dataset_name(ds: &str) -> Result<(), Error> {
     }
 }
 
+/// One of the properties this connector handles, or a user property (`module:name`).
 fn property_name(prop: &str) -> Result<(), Error> {
     let starts_ok = prop.chars().next().is_some_and(|c| c.is_ascii_lowercase());
     let chars_ok =
         prop.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.:-".contains(c));
-    match starts_ok && chars_ok {
-        true => Ok(()),
-        false => Err(invalid(format!("{prop:?} is not a property name"))),
+    if !(starts_ok && chars_ok) {
+        return Err(invalid(format!("{prop:?} is not a property name")));
     }
+    if !(SIZES.contains(&prop) || OTHERS.contains(&prop) || prop.contains(':')) {
+        let handled = SIZES.iter().chain(&OTHERS).copied().collect::<Vec<_>>().join(", ");
+        return Err(invalid(format!(
+            "{prop} is not a property this connector handles: {handled}, or a user property"
+        )));
+    }
+    Ok(())
 }
 
 fn property_value(prop: &str, value: &str) -> Result<(), Error> {

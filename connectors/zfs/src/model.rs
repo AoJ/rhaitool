@@ -1,13 +1,10 @@
 //! The in-memory `zfs`. Its state in a world is `"zfs": { dataset: { property: value } }`, a pool
-//! being a dataset without a `/`.
+//! being a dataset without a `/`. A dataset is a filesystem unless its `type` says otherwise.
 
-use crate::{ABSENT, Datasets, Properties, SIZES, bytes, canonical};
+use crate::{ABSENT, Datasets, OTHERS, Properties, SIZES, bytes, canonical};
 use rhaitool_core::effect::Output;
 use rhaitool_core::mem::typed;
 use serde_json::Value;
-
-/// The properties, besides sizes and user properties, the in-memory zfs answers for.
-const MODELLED: [&str; 3] = ["mountpoint", "canmount", "readonly"];
 
 pub fn answer(state: &mut Value, args: &[String]) -> Result<Option<Output>, String> {
     typed(state, |datasets: &mut Datasets| model(datasets, args))
@@ -19,9 +16,12 @@ fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let absent = |ds: &str| Output::failed(1, format!("cannot open '{ds}': {ABSENT}\n"));
     match args.as_slice() {
-        ["list", "-H", "-o", "name", ds] => Some(match datasets.contains_key(*ds) {
-            true => Output::ok(format!("{ds}\n")),
-            false => absent(ds),
+        ["list", "-H", "-o", "name,type", ds] => Some(match datasets.get(*ds) {
+            Some(props) => {
+                let kind = props.get("type").map_or("filesystem", String::as_str);
+                Output::ok(format!("{ds}\t{kind}\n"))
+            }
+            None => absent(ds),
         }),
         ["get", "-Hp", "-o", "value", prop, ds] => match datasets.contains_key(*ds) {
             false => Some(absent(ds)),
@@ -78,7 +78,7 @@ fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
 /// Why zfs would refuse the value, if it would. The outer `None` is a property this model does
 /// not know, which is not the same as one zfs does not know.
 fn bad_value(prop: &str, value: &str) -> Option<Option<String>> {
-    let modelled = SIZES.contains(&prop) || MODELLED.contains(&prop) || prop.contains(':');
+    let modelled = SIZES.contains(&prop) || OTHERS.contains(&prop) || prop.contains(':');
     let bad = SIZES.contains(&prop) && bytes(value).is_none();
     modelled.then(|| bad.then(|| format!("bad numeric value '{value}'")))
 }
@@ -99,9 +99,7 @@ fn value_of(datasets: &Datasets, ds: &str, prop: &str) -> Option<String> {
         }),
         "canmount" => Some("on".into()),
         "readonly" => Some("off".into()),
-        size if SIZES.contains(&size) && size != "recordsize" && size != "volsize" => {
-            Some("0".into())
-        }
+        size if SIZES.contains(&size) && size != "recordsize" => Some("0".into()),
         user if user.contains(':') => Some("-".into()),
         _ => None,
     }
@@ -123,7 +121,13 @@ mod tests {
         let value = prop::sample::select(vec!["none", "1G", "2048M", "bogus"]);
         let mountpoint = prop::sample::select(vec!["none", "/srv/x", "legacy"]);
         prop_oneof![
-            name().prop_map(|ds| vec!["list".into(), "-H".into(), "-o".into(), "name".into(), ds]),
+            name().prop_map(|ds| vec![
+                "list".into(),
+                "-H".into(),
+                "-o".into(),
+                "name,type".into(),
+                ds
+            ]),
             (name(), mountpoint).prop_map(|(ds, m)| vec![
                 "create".into(),
                 "-o".into(),

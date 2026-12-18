@@ -108,13 +108,16 @@ for all possible scenarios, the code often simply assumes that the commands have
 - **Closed effect boundary.** A script has no I/O of its own. It reaches the system only through
   connector functions, and a connector only through a backend.
 - **Fault injection.** Each call of a run without faults is run again with each kind of failure
-  that applies to it, one at a time.
+  that applies to it, and each call made while recovering from it with a second one.
 - **Idempotence.** A second run makes no change.
 - **Convergence.** The run after a failure ends in the same state as a run that never failed.
 - **Fail closed.** Nothing is changed after a read fails, and a failure is reported as what it
   was: a timeout is a timeout.
 - **Read back after a failed change.** A change that failed or timed out may have happened anyway.
-  The connector reads again before it reports, and success after a failure counts only then.
+  The connector reads the same thing again before it reports, and success after a failure counts
+  only then.
+- **Success says what it rests on.** A function that changes something says whether its success
+  is the tool's word or a read of the result, and one that says it reads is held to it.
 - **Every condition tested.** Each condition in a script is changed in turn, and some test world
   has to notice.
 - **Models compared with the tool.** The in-memory model of each tool is compared with the real
@@ -131,8 +134,11 @@ Each check is evidence within its scope, not a proof:
 |---|---|
 | a script has no I/O | no direct I/O; only the functions registered in its runtime |
 | every call has a deadline | every call declares one; a process is killed at it, a file read does not enforce it yet |
+| an answer is read whole | an answer over 16 MiB is `invalid_answer`, not cut short |
 | a timed-out process is ended | its process group is killed; a descendant that left the group is the caller's to contain |
-| every failure is tested | each defined kind of failure, once, on each call of a run without faults; not on calls made only while recovering, not two in a row |
+| every failure is tested | each defined kind of failure on each call of a run without faults, and a second on each call the same function call makes after the first, up to a budget whose excess is shown; not three in a row, not a failure that persists |
+| a failed change was read back | a read with the same subject followed it; the connector names subjects, and the core does not know what they mean |
+| a change succeeded | as the function says: the tool said so (acknowledged), or it was read back (observed) |
 | the model is right | it gave the real tool's answers in the steps compared, not in every state |
 | every condition is tested | some test world tells each changed operator apart; that shows the worlds are discriminating, not that the behaviour is the wanted one |
 | a connector function keeps its promise | its examples hold, and the generated checks pass in the worlds given |
@@ -238,15 +244,16 @@ world:
 
 1. a run without faults, which has to succeed, and a second run, which has to change nothing;
 2. for each call of that run and each fault that applies to it, a run with the fault and a run
-   after it;
+   after it; and for each call the same function call made after the fault, while finding out
+   how the faulted call ended, the same with a second fault on it;
 3. for each condition of the script, changed, a run without faults.
 
 The faults: the call does not run, and the answer is permission denied, empty output, garbled
 output, a timeout, an unexpected exit status, a failure, or an interruption. Or a change runs and
 then fails or times out, or runs in part and fails, where the tool's model knows how.
 
-A run with a fault has to end in an error with the code the fault calls for, or in success after
-reading back, in the state wanted. It makes no change after a failed read and no call after an
+A run with a fault has to end in an error with the code a fault calls for, or in success after
+reading back what the failed call was about, in the state wanted. It makes no change after a failed read and no call after an
 interruption. The run after it has to end where the run without faults ended. A changed condition
 has to call, print, fail or leave something differently in some world. Every part of the script
 has to run in some world, and every function it calls has to have a promise.
@@ -311,14 +318,15 @@ Measured with Rhai 1.27.0, on the connectors and the example in this repository:
 - **The real tool found what the model could not.** zfs gives the same answer for a missing dataset
   and for a pool that is not imported. The connector now requires the parent to exist, and it
   stops at a read when the pool is gone.
-- **The example has 283 runs over two worlds** and takes about three seconds, unoptimised.
+- **The example has 899 runs over two worlds**, faults while recovering included, and takes under
+  a second in a release build.
 
 Not done, or known to be weak:
 
-- **Calls made only while recovering get no faults.** A read-back, or the change that finishes a
-  failed one, never fails in a generated run, and neither do two calls in a row.
-- **Success after a failure needs some read by the same connector**, not a read of the object the
-  failed change was about.
+- **Two faults at most, within one function call.** Three in a row, a failure that persists and a
+  failure in the next function call are not generated.
+- **A subject is only as right as the connector names it.** A connector that gives two things the
+  same subject, or reads the wrong thing under the right one, is not caught.
 - **A partial change is generated only where a model has one.**
 - **No fault gives a valid but wrong answer**: a stale value, a success with no effect, a change
   that lands later.
@@ -329,7 +337,7 @@ Not done, or known to be weak:
 - **A timeout reaches the process group, not further.** A descendant that moved to another
   session survives; only a cgroup holds those. The same goes for commands left running when
   rhaitool itself is killed.
-- **A file read has no deadline, and a process's output has no size limit.**
+- **A file read has no deadline.**
 - **Every failure exits 1.** The code is in the message on stderr, not in the exit status.
 - **Pipelines between processes** (`a | b` with pipefail semantics) have no primitive yet.
 - A wrong argument *type* is still found only when the call is reached.

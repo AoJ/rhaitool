@@ -12,6 +12,8 @@ use crate::manual;
 use crate::runtime::{Runtime, site_of};
 use rhai::{Dynamic, EvalAltResult, NativeCallContext};
 use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,7 +32,8 @@ pub struct Connector {
 /// answers something is `must_use`: calling it for nothing is refused.
 pub fn runtime(connectors: &[Connector], backend: &Shared) -> Runtime {
     let mut rt = Runtime::new();
-    rt.engine.set_default_tag(Dynamic::from(backend.clone()));
+    let link = Link { backend: backend.clone(), invocations: Rc::default() };
+    rt.engine.set_default_tag(Dynamic::from(link));
     for connector in connectors {
         (connector.register)(&mut rt);
     }
@@ -66,23 +69,35 @@ pub struct Verification {
     pub steps: Vec<Vec<String>>,
 }
 
-/// One script call's way to the backend: every effect it causes carries the script position.
+/// What a runtime gives its connector functions: the backend, and the count of their calls.
+#[derive(Clone)]
+struct Link {
+    backend: Shared,
+    invocations: Rc<Cell<u64>>,
+}
+
+/// One script call's way to the backend: every effect it causes carries the function, the
+/// invocation and the script position.
 #[derive(Clone)]
 pub struct Cx {
     backend: Shared,
     connector: &'static str,
+    function: String,
+    invocation: u64,
     site: Site,
 }
 
 impl std::fmt::Debug for Cx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Cx({} at {}:{})", self.connector, self.site.line, self.site.column)
+        let Self { connector, function, site, .. } = self;
+        write!(f, "Cx({connector}::{function} at {}:{})", site.line, site.column)
     }
 }
 
 impl Cx {
+    /// A way to the backend for calls no script function makes.
     pub fn new(backend: &Shared, connector: &'static str, site: Site) -> Self {
-        Self { backend: backend.clone(), connector, site }
+        Self { backend: backend.clone(), connector, function: String::new(), invocation: 0, site }
     }
 
     /// The way to the backend of the runtime the script function was called in.
@@ -90,22 +105,37 @@ impl Cx {
         ctx: &NativeCallContext,
         connector: &'static str,
     ) -> Result<Self, Box<EvalAltResult>> {
-        let backend = ctx.tag().and_then(|tag| tag.clone().try_cast::<Shared>());
-        let backend = backend.ok_or("the runtime was built without a backend")?;
+        let link = ctx.tag().and_then(|tag| tag.clone().try_cast::<Link>());
+        let link = link.ok_or("the runtime was built without a backend")?;
+        let invocation = link.invocations.get() + 1;
+        link.invocations.set(invocation);
         let site = site_of(ctx.call_position()).unwrap_or_default();
-        Ok(Self { backend, connector, site })
+        let function = ctx.fn_name().to_string();
+        Ok(Self { backend: link.backend, connector, function, invocation, site })
     }
 
     /// The answer of a call that ran to its end; a call that did not is an error naming it.
+    /// `subject` is what the call reads or changes, named so that a read of the same thing after
+    /// a failed change has the same subject.
     pub fn call(
         &self,
         kind: Kind,
+        subject: &str,
         op: Op,
         deadline: Duration,
         parses_output: bool,
     ) -> Result<Output, Error> {
-        let call =
-            Call { connector: self.connector, site: self.site, kind, op, deadline, parses_output };
+        let call = Call {
+            connector: self.connector,
+            function: self.function.clone(),
+            invocation: self.invocation,
+            subject: subject.to_string(),
+            site: self.site,
+            kind,
+            op,
+            deadline,
+            parses_output,
+        };
         let answer = self.backend.borrow_mut().call(&call);
         answer.map_err(|failure| Error::new(Code::from(&failure), format!("{call}: {failure}")))
     }

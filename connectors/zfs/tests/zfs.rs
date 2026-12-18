@@ -33,7 +33,7 @@ fn violations(script: &str, world_json: &str) -> Vec<String> {
 
 fn run(script: &str, world_json: &str) -> Result<(), Error> {
     let models = [CONNECTOR.model.expect("zfs has a model")];
-    let backend: Shared = Rc::new(RefCell::new(MemBackend::new(world(world_json), &models, None)));
+    let backend: Shared = Rc::new(RefCell::new(MemBackend::new(world(world_json), &models, &[])));
     let rt = runtime(&[CONNECTOR], &backend);
     rt.compile(script).and_then(|script| rt.run(&script))
 }
@@ -92,17 +92,33 @@ fn a_pool_that_is_not_there_is_an_error() {
 }
 
 #[test]
-fn a_property_the_model_does_not_know_fails_the_check() {
+fn a_property_the_connector_does_not_handle_is_refused_before_any_call() {
+    for prop in ["compression", "volsize", "type"] {
+        let script = format!(r#"zfs::ensure_property("tank", "{prop}", "1");"#);
+        let error = run(&script, r#"{ "zfs": { "tank": {} } }"#).expect_err(prop);
+        assert_eq!(error.code.as_str(), "invalid_argument", "{error}");
+        assert!(error.message.contains("not a property this connector handles"), "{error}");
+    }
     let found = violations(
-        r#"zfs::ensure_property("tank", "compression", "zstd");"#,
+        r#"zfs::ensure_property("tank", "managed:volume", "photos");"#,
         r#"{ "zfs": { "tank": {} } }"#,
     );
-    assert!(
-        found
-            .iter()
-            .any(|v| v.contains("no model answers `zfs get -Hp -o value compression tank`")),
-        "{found:#?}"
-    );
+    assert!(found.is_empty(), "a user property is handled: {found:#?}");
+}
+
+#[test]
+fn a_volume_is_not_taken_for_the_filesystem_asked_about() {
+    let world = r#"{ "zfs": { "tank": {}, "tank/vol": { "type": "volume" } } }"#;
+    for script in [
+        r#"zfs::ensure_dataset("tank/vol", #{ quota: "1G" });"#,
+        r#"zfs::ensure_property("tank/vol", "quota", "1G");"#,
+        r#"let q = zfs::get("tank/vol", "quota");"#,
+        r#"let e = zfs::exists("tank/vol");"#,
+    ] {
+        let error = run(script, world).expect_err(script);
+        assert_eq!(error.code.as_str(), "refused", "{script}: {error}");
+        assert!(error.message.contains("tank/vol is a volume, not a filesystem"), "{error}");
+    }
 }
 
 #[test]
@@ -126,9 +142,9 @@ fn naive_register(rt: &mut Runtime) {
             let zfs = |kind, args: &[&str]| {
                 let argv = std::iter::once("zfs").chain(args.iter().copied());
                 let op = Op::Exec { argv: argv.map(str::to_string).collect() };
-                cx.call(kind, op, Duration::from_secs(60), false)
+                cx.call(kind, &ds, op, Duration::from_secs(60), false)
             };
-            let listed = zfs(Kind::Read, &["list", "-H", "-o", "name", &ds]);
+            let listed = zfs(Kind::Read, &["list", "-H", "-o", "name,type", &ds]);
             if !matches!(listed, Ok(out) if out.status == 0) {
                 let _ = zfs(Kind::Mutate, &["create", &ds]);
             }

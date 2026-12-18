@@ -55,7 +55,7 @@ pub mod functions {
 }
 
 fn unix(cx: &Cx) -> Result<u64, Error> {
-    let out = cx.call(Kind::Read, Op::Clock, DEADLINE, true)?;
+    let out = cx.call(Kind::Read, "clock", Op::Clock, DEADLINE, true)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let not_a_time = |_| Error::new(Code::InvalidAnswer, format!("clock: {text:?} is not a time"));
     text.trim().parse().map_err(not_a_time)

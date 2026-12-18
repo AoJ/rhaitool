@@ -14,7 +14,7 @@ pub fn steps(pool: &str) -> Verification {
         vec!["get", "-Hp", "-o", "value", prop, ds]
     }
     fn list(ds: &str) -> Vec<&str> {
-        vec!["list", "-H", "-o", "name", ds]
+        vec!["list", "-H", "-o", "name,type", ds]
     }
     let steps: Vec<Vec<&str>> = vec![
         list(pool),

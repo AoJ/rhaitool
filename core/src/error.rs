@@ -77,6 +77,7 @@ impl From<&Failure> for Code {
             Failure::PermissionDenied => Self::Denied,
             Failure::Timeout => Self::Timeout,
             Failure::Interrupted => Self::Interrupted,
+            Failure::TooLarge(_) => Self::InvalidAnswer,
             Failure::Other(_) => Self::Failed,
         }
     }

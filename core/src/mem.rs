@@ -61,12 +61,14 @@ pub struct MemBackend {
     /// Calls no model could answer. A check that leaves any is not a check.
     pub unsupported: Vec<String>,
     models: BTreeMap<&'static str, Model>,
-    inject: Option<(usize, Fault)>,
+    inject: Vec<(usize, Fault)>,
 }
 
 impl MemBackend {
-    pub fn new(world: World, models: &[Model], inject: Option<(usize, Fault)>) -> Self {
+    /// `inject`: the faults to give in place of answers, each at the index of a call in the run.
+    pub fn new(world: World, models: &[Model], inject: &[(usize, Fault)]) -> Self {
         let models = models.iter().map(|model| (model.program, *model)).collect();
+        let inject = inject.to_vec();
         Self { world, trace: Vec::new(), unsupported: Vec::new(), models, inject }
     }
 
@@ -147,7 +149,7 @@ impl MemBackend {
 impl Backend for MemBackend {
     fn call(&mut self, call: &Call) -> Result<Output, Failure> {
         let index = self.trace.len();
-        let fault = self.inject.filter(|(at, _)| *at == index).map(|(_, fault)| fault);
+        let fault = self.inject.iter().find(|(at, _)| *at == index).map(|(_, fault)| *fault);
         let can_be_partial = fault.is_none() && self.can_be_partial(call);
         self.trace.push(Entry { call: call.clone(), fault, can_be_partial });
         let Some(fault) = fault else {

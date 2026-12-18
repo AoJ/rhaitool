@@ -63,6 +63,15 @@ pkgs.testers.runNixOSTest {
         assert "mutate" not in run_log, run_log
         machine.succeed("test -e /srv/photos/held")
 
+    with subtest("a volume is not taken for the filesystem asked about"):
+        machine.succeed("zfs create -V 16M tank/vol")
+        machine.succeed("echo 'zfs::ensure_dataset(\"tank/vol\", #{ quota: \"1G\" });' > /tmp/vol.rhai")
+        status, out = machine.execute("rhaitool run -v /tmp/vol.rhai 2>&1")
+        print(out)
+        assert status != 0, "the script reported success"
+        assert "tank/vol is a volume, not a filesystem" in out, out
+        assert "mutate" not in out, out
+
     with subtest("a pool that is gone is an error, not a dataset to create"):
         machine.succeed("systemctl stop holder; zpool export tank")
         status, out = machine.execute(f"rhaitool run -v {script} 2>&1")

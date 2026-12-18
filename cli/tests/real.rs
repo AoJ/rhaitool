@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 fn call(op: Op, deadline: Duration) -> Call {
     Call {
         connector: "test",
+        function: String::new(),
+        invocation: 0,
+        subject: String::new(),
         site: Site::default(),
         kind: Kind::Read,
         op,
@@ -27,6 +30,17 @@ fn output_and_status_come_back() {
     assert_eq!((out.status, out.stdout.as_slice()), (0, b"a\nb".as_slice()));
     let out = backend.call(&exec(&["false"], Duration::from_secs(10))).unwrap();
     assert_eq!(out.status, 1);
+}
+
+#[test]
+fn an_answer_larger_than_the_limit_is_not_cut_short() {
+    let mut backend = RealBackend::default();
+    let size = (rhaitool::real::ANSWER_LIMIT + 1).to_string();
+    let result = backend.call(&exec(&["head", "-c", &size, "/dev/zero"], Duration::from_secs(30)));
+    assert_eq!(result, Err(Failure::TooLarge(rhaitool::real::ANSWER_LIMIT)));
+    let size = rhaitool::real::ANSWER_LIMIT.to_string();
+    let out = backend.call(&exec(&["head", "-c", &size, "/dev/zero"], Duration::from_secs(30)));
+    assert_eq!(out.map(|out| out.stdout.len()), Ok(rhaitool::real::ANSWER_LIMIT));
 }
 
 #[test]

@@ -91,7 +91,12 @@ Rules:
 Open, in the order they look worth it:
 
 - Random command sequences against the real tool in the VM, as the property tests already run
-  them against the model.
+  them against the model, from a deterministic generator with reproducible seeds. Planned; the
+  generator is not chosen.
+- More than two faults: three in a row, a fault that persists, faults across function calls.
+  Two are generated, the second only on calls the same function call makes after the first.
+- Answers that are valid and wrong: a stale value, a success with no effect, a change that lands
+  later. Under discussion: which of them a model declares for its tool.
 - `proptest` for `name_and_arity` in the core.
 - `cargo-mutants` on `rhaitool-core`. It measures whether the tests above assert anything.
 - Example files for a function that needs more than three examples: `examples/<function>/*.rhai`
@@ -101,6 +106,10 @@ Open, in the order they look worth it:
 
 In force:
 
+- **Say no more than is done.** A doc comment, a README line, a witness or a message claims only
+  what code or a check holds, and where a guarantee is partial it says how far. A promise stronger
+  than what holds it is a defect, like a wrong result: it is how a reviewed script ends up with a
+  header its code does not keep.
 - **No panics in library code.** A failure is a value. The lints in §4 hold this.
 - **Strict input.** `#[serde(deny_unknown_fields)]` on `World`: a typo in a world file is an error.
 - **Determinism.** A run depends on the script and the world and nothing else. `check` reports
@@ -160,8 +169,10 @@ Whether the promise and the titles say what the examples show is for review.
    absence. Every other reply is an error. Where the tool gives the same reply for two situations
    (zfs: a missing dataset and a pool that is not imported), the connector asks a second question
    before it acts.
-2. **Every call declares itself**: read or mutate, a deadline, and whether its output is parsed.
-   The checks and the witness are built from these declarations.
+2. **Every call declares itself**: read or mutate, its subject, a deadline, and whether its output
+   is parsed. The subject names what the call reads or changes (`tank/a`, `tank/a quota`), so that
+   a read of the same thing has the same subject. The checks and the witness are built from these
+   declarations; the core compares subjects and does not know what they mean.
 3. **Arguments are validated before the first call.** A name or a value that the tool could read
    as an option, or that it would round or reinterpret, is refused.
 4. **`ensure_*` reads, compares, and mutates only on a difference.** The comparison is on the
@@ -180,15 +191,25 @@ Whether the promise and the titles say what the examples show is for review.
    not tell the cases apart. `rhaitool verify` pins that text.
 10. **A change that did not succeed is read back.** A failed or timed-out mutating call may have
     taken effect in whole or in part. The connector reads what it left and finishes the work or
-    fails with the call's own code. An interrupted call is not followed by any other. A change
-    that succeeded is taken at its word.
+    fails with the call's own code. Only a read of the failed call's subject counts as reading
+    back. An interrupted call is not followed by any other.
+11. **Success says what it rests on.** A function that changes something says in its doc comment
+    `Success is acknowledged` (the tool said the change was made, and that is taken at its word)
+    or `Success is observed` (the change is read back in the same call, which `check` holds it
+    to). Which one is the connector's decision for its tool: zfs answers a change only after
+    making it; an asynchronous API does not. `check` refuses a script calling a function that
+    changes something and says neither.
+12. **The API goes only as far as the model.** A property, an option or a kind of object that the
+    model does not answer for is refused before any call. zfs handles only the properties its
+    model answers for, and a volume is not taken for the filesystem asked about. What the
+    connector handles grows with its model and its verify steps, not ahead of them.
 
 ## 9. Left out of the playbook
 
 | section | why not here |
 |---|---|
 | persistent state, migrations | rhaitool keeps no store |
-| hot-path anchors, benchmarking | nothing here is throughput-critical; a check of 283 runs takes seconds |
+| hot-path anchors, benchmarking | nothing here is throughput-critical; a check of 899 runs takes under a second |
 | WASM, browser end-to-end, feature flags per target | one binary, one target family |
 | GitHub Actions, scheduled dependency PRs | the gate is `nix flake check`; where it runs is not decided |
 | `kani` | the pure functions here are string parsers, the case the playbook itself reports as stalling |
@@ -200,9 +221,10 @@ Whether the promise and the titles say what the examples show is for review.
 [ ] nix flake check passes
 [ ] a new refusal of the engine has a test in core/tests/runtime.rs
 [ ] a new property of check has a test that breaks it
-[ ] a new or changed connector function: validated arguments, declared calls, a code for every
-    failure, read-back after a failed change, the model changed with it, verify steps added,
-    VM test green, its doc comment: promise and an example for each outcome
+[ ] a new or changed connector function: validated arguments, declared calls and subjects, a
+    code for every failure, read-back after a failed change, what its success rests on, nothing
+    handled that the model does not answer, the model changed with it, verify steps added, VM
+    test green, its doc comment: promise and an example for each outcome
 [ ] a new connector: the directory as in section 8, listed in cli/src/lib.rs
 [ ] the pages and witnesses in the CI summary read as intended
 [ ] no new #[allow] without a reason; no new dependency without one in the commit message

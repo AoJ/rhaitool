@@ -11,6 +11,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const POLL: Duration = Duration::from_millis(5);
 
+/// The most of a command's stdout or stderr, or of a file, that is kept. A larger answer is
+/// `invalid_answer`: the part kept would be read as all of it.
+pub const ANSWER_LIMIT: usize = 16 << 20;
+
 #[derive(Debug, Default)]
 pub struct RealBackend {
     /// Told every call and how it ended.
@@ -22,7 +26,7 @@ impl Backend for RealBackend {
         let started = Instant::now();
         let result = match &call.op {
             Op::Exec { argv } => exec(argv, call.deadline),
-            Op::ReadFile { path } => std::fs::read(path).map(Output::ok).map_err(io_failure),
+            Op::ReadFile { path } => read_file(path),
             Op::Clock => match SystemTime::now().duration_since(UNIX_EPOCH) {
                 Ok(since) => Ok(Output::ok(since.as_secs().to_string())),
                 Err(_) => Err(Failure::Other("the clock is before 1970".into())),
@@ -47,6 +51,24 @@ fn io_failure(e: std::io::Error) -> Failure {
         ErrorKind::Interrupted => Failure::Interrupted,
         _ => Failure::Other(e.to_string()),
     }
+}
+
+fn read_file(path: &str) -> Result<Output, Failure> {
+    let file = std::fs::File::open(path).map_err(io_failure)?;
+    bounded(file).map(Output::ok)
+}
+
+/// All of `source`, when it is no larger than [`ANSWER_LIMIT`]. A larger one is read to its end
+/// and dropped, so a command writing it is not left blocked on a full pipe.
+fn bounded(mut source: impl Read) -> Result<Vec<u8>, Failure> {
+    let mut kept = Vec::new();
+    let limit = u64::try_from(ANSWER_LIMIT).unwrap_or(u64::MAX);
+    source.by_ref().take(limit + 1).read_to_end(&mut kept).map_err(io_failure)?;
+    if kept.len() <= ANSWER_LIMIT {
+        return Ok(kept);
+    }
+    std::io::copy(&mut source, &mut std::io::sink()).map_err(io_failure)?;
+    Err(Failure::TooLarge(ANSWER_LIMIT))
 }
 
 fn exec(argv: &[String], deadline: Duration) -> Result<Output, Failure> {
@@ -91,14 +113,13 @@ fn finish(child: &mut Child, until: Instant) -> Result<Output, Failure> {
     }
 }
 
-type Collected = Receiver<std::io::Result<Vec<u8>>>;
+type Collected = Receiver<Result<Vec<u8>, Failure>>;
 
 fn collect(pipe: Option<impl Read + Send + 'static>) -> Result<Collected, Failure> {
-    let mut pipe = pipe.ok_or(Failure::Other("the command's output is not a pipe".into()))?;
+    let pipe = pipe.ok_or(Failure::Other("the command's output is not a pipe".into()))?;
     let (sender, receiver) = channel();
     thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let read = pipe.read_to_end(&mut buffer).map(|_| buffer);
+        let read = bounded(pipe);
         // The receiver is gone when the deadline passed first; there is nobody left to tell.
         let _ = sender.send(read);
     });
@@ -108,7 +129,7 @@ fn collect(pipe: Option<impl Read + Send + 'static>) -> Result<Collected, Failur
 fn receive(collected: &Collected, until: Instant) -> Result<Vec<u8>, Failure> {
     let left = until.saturating_duration_since(Instant::now());
     match collected.recv_timeout(left) {
-        Ok(read) => read.map_err(io_failure),
+        Ok(read) => read,
         Err(_) => Err(Failure::Timeout),
     }
 }

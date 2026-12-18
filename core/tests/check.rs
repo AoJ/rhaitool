@@ -1,7 +1,7 @@
 //! The properties `check` holds a run to, each shown failing on a connector that breaks it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rhai::{EvalAltResult, Map, Module, NativeCallContext};
+use rhai::{EvalAltResult, FuncRegistration, Map, Module, NativeCallContext};
 use rhaitool_core::check::{Report, check};
 use rhaitool_core::connector::{Connector, Cx, Model, lift};
 use rhaitool_core::effect::{Fault, Kind, Op, Output};
@@ -14,7 +14,8 @@ use std::time::Duration;
 
 type Pairs = BTreeMap<String, String>;
 
-/// `kv set k v k v…` sets every pair; stopped part way, it has set the first.
+/// `kv set k v k v…` sets every pair; stopped part way, it has set the first. `kv get k` answers
+/// the value.
 fn answer(state: &mut Value, args: &[String]) -> Result<Option<Output>, String> {
     set(state, args, usize::MAX)
 }
@@ -29,6 +30,12 @@ fn partial(state: &mut Value, args: &[String]) -> Result<Option<Output>, String>
 fn set(state: &mut Value, args: &[String], pairs: usize) -> Result<Option<Output>, String> {
     typed(state, |kv: &mut Pairs| {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let ["get", k] = words.as_slice() {
+            return Some(match kv.get(*k) {
+                Some(v) => Output::ok(format!("{v}\n")),
+                None => Output::failed(1, ""),
+            });
+        }
         let ["set", rest @ ..] = words.as_slice() else {
             return None;
         };
@@ -47,7 +54,55 @@ fn put(cx: &Cx, pairs: &Map) -> Result<Output, Error> {
     for (k, v) in pairs {
         argv.extend([k.to_string(), v.to_string()]);
     }
-    cx.call(Kind::Mutate, Op::Exec { argv }, Duration::from_secs(1), false)
+    cx.call(Kind::Mutate, "kv", Op::Exec { argv }, Duration::from_secs(1), false)
+}
+
+/// Whether every pair has its value, read under `subject`.
+fn holds(cx: &Cx, subject: &str, pairs: &Map) -> Result<bool, Error> {
+    for (k, v) in pairs {
+        let argv = vec!["kv".to_string(), "get".to_string(), k.to_string()];
+        let out = cx.call(Kind::Read, subject, Op::Exec { argv }, Duration::from_secs(1), true)?;
+        if out.status != 0 || String::from_utf8_lossy(&out.stdout).trim() != v.to_string() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `kv::put(#{…})` that reads back after a failed set, under `subject`, and reports success when
+/// the pairs hold; with `lenient`, also when the read back fails.
+fn reading_back(rt: &mut Runtime, subject: &'static str, lenient: bool, doc: &[&str]) {
+    let mut module = Module::new();
+    FuncRegistration::new("put").with_comments(doc).set_into_module(
+        &mut module,
+        move |ctx: NativeCallContext, pairs: Map| -> Result<(), Box<EvalAltResult>> {
+            let cx = Cx::of(&ctx, "kv")?;
+            let failed = match put(&cx, &pairs) {
+                Ok(out) if out.status == 0 => return Ok(()),
+                Ok(out) => Error::new(Code::Refused, format!("kv: exit {}", out.status)),
+                Err(error) if error.code == Code::Interrupted => return lift(&ctx, Err(error)),
+                Err(error) => error,
+            };
+            match holds(&cx, subject, &pairs) {
+                Ok(true) => Ok(()),
+                Err(_) if lenient => Ok(()),
+                _ => lift(&ctx, Err(failed)),
+            }
+        },
+    );
+    rt.engine.register_static_module("kv", module.into());
+}
+
+fn reads_elsewhere(rt: &mut Runtime) {
+    reading_back(rt, "elsewhere", false, &[]);
+}
+
+fn ignores_a_failed_read_back(rt: &mut Runtime) {
+    reading_back(rt, "kv", true, &[]);
+}
+
+fn says_observed(rt: &mut Runtime) {
+    reading_back(rt, "kv", false, &["/// Sets the pairs. Success is observed."]);
 }
 
 /// `kv::put(#{…})` that takes any answer for success.
@@ -124,8 +179,51 @@ fn success_taken_at_any_answer_is_caught() {
     let violations = report(TWO, careless).violations();
     let has =
         |fault: &str, text: &str| violations.iter().any(|v| v.contains(fault) && v.contains(text));
-    assert!(has("applied, then failed", "without finding out what happened"), "{violations:#?}");
-    assert!(has("partly applied", "without finding out what happened"), "{violations:#?}");
+    let unread = "without reading again what the failed call was about";
+    assert!(has("applied, then failed", unread), "{violations:#?}");
+    assert!(has("partly applied", unread), "{violations:#?}");
+}
+
+#[test]
+fn a_read_of_something_else_does_not_count_as_reading_back() {
+    let violations = report(TWO, reads_elsewhere).violations();
+    let unread = "without reading again what the failed call was about";
+    assert!(
+        violations.iter().any(|v| v.contains("applied, then failed") && v.contains(unread)),
+        "{violations:#?}"
+    );
+}
+
+#[test]
+fn a_fault_while_reading_back_is_judged_too() {
+    let report = report(TWO, ignores_a_failed_read_back);
+    let violations = report.violations();
+    assert!(
+        violations.iter().any(|v| v.contains(
+            "`kv set a 1 b 2`, applied, then failed, then `kv get a`, timeout: \
+             the script reported success without reading again"
+        )),
+        "{violations:#?}"
+    );
+    let world = report.worlds.first().expect("a world");
+    assert_eq!(world.unexplored, 0);
+}
+
+#[test]
+fn a_change_must_say_what_its_success_rests_on() {
+    let violations = report(TWO, honest).violations();
+    assert!(
+        violations.iter().any(|v| v.starts_with("kv::put changes something and does not say")),
+        "{violations:#?}"
+    );
+    let violations = report(TWO, says_observed).violations();
+    assert!(
+        violations.iter().any(|v| v.contains(
+            "kv::put says its success is observed, and `kv set a 1 b 2` was not read back"
+        )),
+        "{violations:#?}"
+    );
+    assert!(!violations.iter().any(|v| v.contains("does not say what its success")));
 }
 
 #[test]

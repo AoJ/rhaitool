@@ -36,6 +36,25 @@ pub struct Function {
     pub doc: Vec<String>,
 }
 
+/// What a function's success rests on, as its doc comment says in a sentence that begins
+/// `Success is acknowledged` or `Success is observed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guarantee {
+    /// The tool said the change was made, and that is taken at its word.
+    Acknowledged,
+    /// The change was read back after the tool said it was made.
+    Observed,
+}
+
+impl Guarantee {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "acknowledged",
+            Self::Observed => "observed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Example {
     pub title: String,
@@ -50,6 +69,19 @@ impl Function {
         let end = self.examples_start().unwrap_or(self.doc.len());
         let text: Vec<&str> = self.doc.iter().take(end).map(String::as_str).collect();
         text.join("\n").trim().to_string()
+    }
+
+    pub fn guarantee(&self) -> Option<Guarantee> {
+        let promise = self.promise().replace('\n', " ");
+        let said = |guarantee: Guarantee| {
+            let sentence = format!("Success is {}", guarantee.as_str());
+            promise.find(&sentence).map(|at| (at, guarantee))
+        };
+        [Guarantee::Acknowledged, Guarantee::Observed]
+            .into_iter()
+            .filter_map(said)
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, guarantee)| guarantee)
     }
 
     pub fn usage(&self) -> String {
@@ -136,7 +168,7 @@ pub fn functions(rt: &Runtime) -> Vec<Function> {
 
 /// The functions of these connectors.
 pub fn of(connectors: &[Connector]) -> Vec<Function> {
-    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), &[], None)));
+    let scratch: Shared = Rc::new(RefCell::new(MemBackend::new(World::default(), &[], &[])));
     functions(&runtime(connectors, &scratch))
 }
 
@@ -182,7 +214,7 @@ fn shown(example: &Example, preamble: &str, connectors: &[Connector]) -> Result<
     };
     let code = Code::parse(code).ok_or_else(|| format!("`fails: {code}` is not a code"))?;
     let models: Vec<_> = connectors.iter().filter_map(|connector| connector.model).collect();
-    let mem = Rc::new(RefCell::new(MemBackend::new(world, &models, None)));
+    let mem = Rc::new(RefCell::new(MemBackend::new(world, &models, &[])));
     let shared: Shared = mem.clone();
     let rt = runtime(connectors, &shared);
     let error = match rt.compile(&example.script).and_then(|script| rt.run(&script)) {

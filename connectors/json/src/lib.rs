@@ -57,7 +57,7 @@ pub mod functions {
 
 /// The file's text, which has to be UTF-8.
 pub fn read(cx: &Cx, path: &str) -> Result<String, Error> {
-    let out = cx.call(Kind::Read, Op::ReadFile { path: path.to_string() }, DEADLINE, true)?;
+    let out = cx.call(Kind::Read, path, Op::ReadFile { path: path.to_string() }, DEADLINE, true)?;
     String::from_utf8(out.stdout)
         .map_err(|_| Error::new(Code::InvalidAnswer, format!("{path}: not UTF-8")))
 }

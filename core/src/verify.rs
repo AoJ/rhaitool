@@ -26,6 +26,9 @@ pub fn compare(real: &mut dyn Backend, model: Model, verify: Verification) -> (S
         let command = argv.join(" ");
         let call = Call {
             connector: model.program,
+            function: String::new(),
+            invocation: 0,
+            subject: String::new(),
             site: Site::default(),
             kind: Kind::Mutate,
             op: Op::Exec { argv },

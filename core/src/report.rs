@@ -1,7 +1,7 @@
 //! The witness of a check as Markdown: what the script calls, what each run was put through, and
 //! how each ended.
 
-use crate::check::{Outcome, Report, WorldReport};
+use crate::check::{CallReport, Outcome, Report, WorldReport};
 use crate::effect::{Fault, Kind};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -14,7 +14,9 @@ pub fn witness(script: &str, report: &Report) -> String {
     let mut out = String::new();
     let violations = report.violations();
     let verdict = if report.passed() { "PASS" } else { "FAIL" };
-    let faulted: usize = report.worlds.iter().flat_map(|w| &w.calls).map(|c| c.faults.len()).sum();
+    let faulted: usize =
+        report.worlds.iter().flat_map(|w| &w.calls).map(CallReport::faults_injected).sum();
+    let unexplored: usize = report.worlds.iter().map(|world| world.unexplored).sum();
     let executed = report.nodes - report.uncovered.len();
 
     // Writing to a String cannot fail; the results are discarded for that reason alone.
@@ -24,6 +26,7 @@ pub fn witness(script: &str, report: &Report) -> String {
     let _ = writeln!(out, "| worlds | {} |", report.worlds.len());
     let _ = writeln!(out, "| runs | {} |", report.runs);
     let _ = writeln!(out, "| faults injected | {faulted} |");
+    let _ = writeln!(out, "| runs with a fault on a recovery call left out | {unexplored} |");
     let _ = writeln!(out, "| violations | {} |", violations.len());
     let _ = writeln!(out, "| script nodes executed | {executed} of {} |", report.nodes);
     let killed = report.mutants.iter().filter(|mutant| mutant.killed_by.is_some()).count();
@@ -97,7 +100,10 @@ pub fn legend() -> String {
          and the next run without faults succeeded and ended in the same state as a run that \
          never saw the fault. `{RECOVERED}`: the script succeeded in spite of the fault, after \
          reading again what the call left behind, in the state a run without the fault ends in. \
-         `{BROKEN}`: one of these did not hold, see Violations. `{NOT_APPLICABLE}`: the fault \
+         `{BROKEN}`: one of these did not hold, see Violations. A run that failed or recovered \
+         as it should is run again for each call the connector function made after the fault, \
+         with a second fault on that call: those are the faults while recovering, held to the \
+         same rules, where either fault's code is the right one. `{NOT_APPLICABLE}`: the fault \
          does not apply to the call. A fault that applies to no call of a world has no column.\n\n\
          Faults: the call does not run and the answer is permission denied, empty output, \
          garbled output, a timeout, an unexpected exit status, a failure, or the script being \
@@ -142,24 +148,11 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
         let _ = writeln!(out, "| {connector} | {kind} | {count} |");
     }
 
-    let used =
-        |fault: &&Fault| world.calls.iter().any(|c| c.faults.iter().any(|(f, _)| f == *fault));
-    let faults: Vec<&Fault> = Fault::ALL.iter().filter(used).collect();
+    let faults = used(world.calls.iter());
     let names: Vec<&str> = faults.iter().map(|fault| fault.name()).collect();
     let _ = writeln!(out, "\n| # | line | kind | call | {} |", names.join(" | "));
     let _ = writeln!(out, "|---|---|---|---|{}", "---|".repeat(names.len()));
     for (number, call) in world.calls.iter().enumerate() {
-        let cells: Vec<&str> = faults
-            .iter()
-            .map(|fault| match call.faults.iter().find(|(applied, _)| applied == *fault) {
-                None => NOT_APPLICABLE,
-                Some((_, Outcome { code: Some(code), problems })) if problems.is_empty() => {
-                    code.as_str()
-                }
-                Some((_, Outcome { code: None, problems })) if problems.is_empty() => RECOVERED,
-                Some(_) => BROKEN,
-            })
-            .collect();
         let _ = writeln!(
             out,
             "| {} | {} | {} | `{}` | {} |",
@@ -167,7 +160,52 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
             call.call.site.line,
             call.call.kind,
             call.call,
-            cells.join(" | ")
+            cells(call, &faults)
         );
     }
+
+    let mut recovering: Vec<(String, &CallReport)> = Vec::new();
+    for (number, call) in world.calls.iter().enumerate() {
+        for (fault, outcome) in &call.faults {
+            let after = format!("{} {}", number + 1, fault.name());
+            recovering.extend(outcome.recovery.iter().map(|recovery| (after.clone(), recovery)));
+        }
+    }
+    if !recovering.is_empty() {
+        let faults = used(recovering.iter().map(|(_, call)| *call));
+        let names: Vec<&str> = faults.iter().map(|fault| fault.name()).collect();
+        let _ = writeln!(out, "\nFaults while recovering:\n");
+        let _ = writeln!(out, "| after | kind | call | {} |", names.join(" | "));
+        let _ = writeln!(out, "|---|---|---|{}", "---|".repeat(names.len()));
+        for (after, call) in &recovering {
+            let (kind, cells) = (call.call.kind, cells(call, &faults));
+            let _ = writeln!(out, "| {after} | {kind} | `{}` | {cells} |", call.call);
+        }
+    }
+    if world.unexplored > 0 {
+        let _ = writeln!(
+            out,
+            "\n{} runs with a fault on a recovery call were left out: the budget is {} per world.",
+            world.unexplored,
+            crate::check::RECOVERY_BUDGET
+        );
+    }
+}
+
+/// The faults that apply to at least one of the calls, in the order of [`Fault::ALL`].
+fn used<'a>(calls: impl Iterator<Item = &'a CallReport> + Clone) -> Vec<Fault> {
+    let applied = |fault: &Fault| calls.clone().any(|c| c.faults.iter().any(|(f, _)| f == fault));
+    Fault::ALL.into_iter().filter(applied).collect()
+}
+
+fn cells(call: &CallReport, faults: &[Fault]) -> String {
+    let cell = |fault: &Fault| match call.faults.iter().find(|(applied, _)| applied == fault) {
+        None => NOT_APPLICABLE,
+        Some((_, Outcome { code: Some(code), problems, .. })) if problems.is_empty() => {
+            code.as_str()
+        }
+        Some((_, Outcome { code: None, problems, .. })) if problems.is_empty() => RECOVERED,
+        Some(_) => BROKEN,
+    };
+    faults.iter().map(cell).collect::<Vec<_>>().join(" | ")
 }
