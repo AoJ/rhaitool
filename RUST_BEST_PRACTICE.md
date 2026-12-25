@@ -91,11 +91,10 @@ Rules:
   time (`nix build .#manual`, `lib.buildScript`) and shown in the CI run's summary, so it cannot
   disagree with the code it describes.
 
-Whether a check is added at all is decided by the four questions in the README, under *What gets
-added, and what does not*. Of the checks that pass them, one is generated where review does not do
-the job: for a mistake that recurs in code written often (scripts), or one a reader practically
-cannot see (combinations of faults on a recovery path). A question that is asked once per tool is
-the review's.
+Whether a check is added at all is decided by the README, under *Extending rhaitool*. Of the
+checks that pass it, one is generated where review does not do the job: for a mistake that recurs
+in code written often (scripts), or one a reader practically cannot see (combinations of faults
+on a recovery path). A question that is asked once per tool is the review's.
 
 Open, in the order they look worth it:
 
@@ -243,8 +242,8 @@ Whether the promise and the titles say what the examples show is for review.
 
 ```text
 [ ] nix flake check passes
-[ ] a new check, validation, case or model detail answers the README's four questions in the
-    commit message
+[ ] a new check, validation, case or model detail states, in the commit message, the six points
+    of the README's *Proposals and review findings*
 [ ] a new refusal of the engine has a test in core/tests/runtime.rs
 [ ] a new property of check has a test that breaks it
 [ ] a new or changed connector function: validated arguments, declared calls and subjects, a
