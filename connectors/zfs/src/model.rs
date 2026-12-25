@@ -1,7 +1,7 @@
 //! The in-memory `zfs`. Its state in a world is `"zfs": { dataset: { property: value } }`, a pool
 //! being a dataset without a `/`. A dataset is a filesystem unless its `type` says otherwise.
 
-use crate::{ABSENT, Datasets, OTHERS, Properties, SIZES, bytes, canonical};
+use crate::{ABSENT, Datasets, INHERITED, OTHERS, Properties, SIZES, bytes, canonical};
 use rhaitool_core::effect::Output;
 use rhaitool_core::mem::typed;
 use serde_json::Value;
@@ -23,9 +23,10 @@ fn model(datasets: &mut Datasets, args: &[String]) -> Option<Output> {
             }
             None => absent(ds),
         }),
-        ["get", "-Hp", "-o", "value", prop, ds] => match datasets.contains_key(*ds) {
+        ["get", "-Hp", "-o", "value,source", prop, ds] => match datasets.contains_key(*ds) {
             false => Some(absent(ds)),
-            true => value_of(datasets, ds, prop).map(|value| Output::ok(format!("{value}\n"))),
+            true => value_of(datasets, ds, prop)
+                .map(|(value, source)| Output::ok(format!("{value}\t{source}\n"))),
         },
         ["create", options @ .., ds] => {
             let mut props = Properties::new();
@@ -83,24 +84,38 @@ fn bad_value(prop: &str, value: &str) -> Option<Option<String>> {
     modelled.then(|| bad.then(|| format!("bad numeric value '{value}'")))
 }
 
-/// What `zfs get -p` shows: the local value, else what the property inherits or defaults to.
-/// `None` for a property this model has no default for.
-fn value_of(datasets: &Datasets, ds: &str, prop: &str) -> Option<String> {
+/// What `zfs get -p -o value,source` shows: the local value, else what the property inherits
+/// from the nearest dataset above that has it set, else its default. `None` for a property this
+/// model has no default for.
+fn value_of(datasets: &Datasets, ds: &str, prop: &str) -> Option<(String, String)> {
     if let Some(local) = datasets.get(ds).and_then(|props| props.get(prop)) {
-        return canonical(prop, local).ok();
+        return Some((canonical(prop, local).ok()?, "local".into()));
     }
+    let inherited = INHERITED.contains(&prop) || prop.contains(':');
+    if let (true, Some((parent, name))) = (inherited, ds.rsplit_once('/')) {
+        let (value, source) = value_of(datasets, parent, prop)?;
+        let from = match source.as_str() {
+            "local" => Some(parent),
+            source => source.strip_prefix("inherited from "),
+        };
+        if let Some(from) = from {
+            let value = match (prop, value.as_str()) {
+                ("mountpoint", path) if !matches!(path, "none" | "legacy") => {
+                    format!("{path}/{name}")
+                }
+                _ => value,
+            };
+            return Some((value, format!("inherited from {from}")));
+        }
+    }
+    let default = |value: &str| Some((value.to_string(), "default".to_string()));
     match prop {
-        "mountpoint" => Some(match ds.rsplit_once('/') {
-            None => format!("/{ds}"),
-            Some((parent, name)) => match value_of(datasets, parent, prop)?.as_str() {
-                fixed @ ("none" | "legacy") => fixed.to_string(),
-                path => format!("{path}/{name}"),
-            },
-        }),
-        "canmount" => Some("on".into()),
-        "readonly" => Some("off".into()),
-        size if SIZES.contains(&size) && size != "recordsize" => Some("0".into()),
-        user if user.contains(':') => Some("-".into()),
+        "mountpoint" => default(&format!("/{ds}")),
+        "canmount" => default("on"),
+        "readonly" => default("off"),
+        "recordsize" => default("131072"),
+        size if SIZES.contains(&size) => default("0"),
+        user if user.contains(':') => Some(("-".into(), "-".into())),
         _ => None,
     }
 }
@@ -139,7 +154,7 @@ mod tests {
                 format!("quota={v}"),
                 ds
             ]),
-            name().prop_map(|ds| ["get", "-Hp", "-o", "value", "quota"]
+            name().prop_map(|ds| ["get", "-Hp", "-o", "value,source", "quota"]
                 .iter()
                 .map(|s| s.to_string())
                 .chain([ds])
@@ -165,9 +180,9 @@ mod tests {
                 let words: Vec<&str> = args.iter().map(String::as_str).collect();
                 if let (["set", assignment, ds], 0) = (words.as_slice(), out.status) {
                     let (prop, value) = assignment.split_once('=').unwrap_or_default();
-                    let get = ["get", "-Hp", "-o", "value", prop, ds].map(str::to_string);
+                    let get = ["get", "-Hp", "-o", "value,source", prop, ds].map(str::to_string);
                     let read = model(&mut datasets, &get).expect("get");
-                    let wanted = canonical(prop, value).unwrap_or_default();
+                    let wanted = format!("{}\tlocal", canonical(prop, value).unwrap_or_default());
                     let got = String::from_utf8_lossy(&read.stdout).trim().to_string();
                     prop_assert_eq!(got, wanted);
                 }

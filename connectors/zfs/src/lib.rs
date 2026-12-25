@@ -29,6 +29,9 @@ const SIZES: [&str; 5] = ["quota", "refquota", "reservation", "refreservation", 
 /// property is added here together with its model.
 const OTHERS: [&str; 3] = ["mountpoint", "canmount", "readonly"];
 
+/// The properties a dataset inherits from its parent, user properties aside.
+const INHERITED: [&str; 3] = ["mountpoint", "readonly", "recordsize"];
+
 type Properties = BTreeMap<String, String>;
 type Datasets = BTreeMap<String, Properties>;
 
@@ -94,9 +97,9 @@ pub mod functions {
         lift(&ctx, super::get(&Cx::of(&ctx, NAME)?, dataset, property))
     }
 
-    /// When it returns, the dataset exists with these properties. A missing dataset is created
-    /// with them in one command, never with defaults first; an existing one has a property set
-    /// only where it differs. The parent has to exist: nothing is created in passing, and a
+    /// When it returns, the dataset exists with these properties as its own, as
+    /// `ensure_property` says. A missing dataset is created with them in one command, never with
+    /// defaults first; an existing one has a property set only where it is not its own already. The parent has to exist: nothing is created in passing, and a
     /// pool that is gone is `not_found`, not a dataset to create. A volume by that name is
     /// `refused`. Success is acknowledged: zfs answers a change only after making it, so its
     /// exit status is taken at its word. When the create fails or times out, the dataset is read
@@ -130,8 +133,11 @@ pub mod functions {
         lift(&ctx, super::ensure_dataset(&Cx::of(&ctx, NAME)?, dataset, &properties))
     }
 
-    /// When it returns, the filesystem's property has the value, compared as zfs gives it back
-    /// (`200G` is `214748364800`). `zfs set` runs only on a difference. Success is acknowledged:
+    /// When it returns, the filesystem has the value as its own: set on it, compared as zfs gives
+    /// it back (`200G` is `214748364800`). A value it only inherits is set on it, so that what
+    /// its parent has no longer decides it; a property that cannot be inherited may also have
+    /// the value by default. Datasets below that inherit the property get the value too.
+    /// `zfs set` runs only when the value is not its own already. Success is acknowledged:
     /// zfs answers a change only after making it, so its exit status is taken at its word. When
     /// it fails or times out, the property is read again and the value it has decides. A size zfs
     /// would round (`1.5G`, `1GB`), or a property this connector does not handle, is refused
@@ -147,6 +153,12 @@ pub mod functions {
     /// ```rhai
     /// // world: { "zfs": { "tank": {}, "tank/a": { "quota": "214748364800" } } }
     /// zfs::ensure_property("tank/a", "quota", "200G");
+    /// ```
+    ///
+    /// A value it only inherits:
+    /// ```rhai
+    /// // world: { "zfs": { "tank": { "readonly": "on" }, "tank/a": {} } }
+    /// zfs::ensure_property("tank/a", "readonly", "on");
     /// ```
     ///
     /// A size zfs would round:
@@ -207,18 +219,30 @@ fn get(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
     dataset_name(ds)?;
     property_name(prop)?;
     filesystem(cx, ds, &format!("zfs get {prop} {ds}"))?;
-    value(cx, ds, prop)
+    value(cx, ds, prop).map(|(value, _)| value)
 }
 
-/// The property as `zfs get -p` gives it: sizes in bytes, everything else as set.
-fn value(cx: &Cx, ds: &str, prop: &str) -> Result<String, Error> {
+/// The property as `zfs get -p` gives it, sizes in bytes, and where its value comes from:
+/// `local`, `default`, `inherited from <dataset>`.
+fn value(cx: &Cx, ds: &str, prop: &str) -> Result<(String, String), Error> {
     let what = format!("zfs get {prop} {ds}");
     let subject = format!("{ds} {prop}");
-    let out = zfs(cx, Kind::Read, &subject, true, &["get", "-Hp", "-o", "value", prop, ds])?;
+    let args = ["get", "-Hp", "-o", "value,source", prop, ds];
+    let out = zfs(cx, Kind::Read, &subject, true, &args)?;
     if out.status != 0 {
         return Err(refused(&what, &out));
     }
-    single_line(&out.stdout).map_err(|why| unreadable(&what, why))
+    let (value, source) = two_fields(&out.stdout)
+        .ok_or_else(|| unreadable(&what, "the answer is not a value and its source"))?;
+    Ok((value.to_string(), source.to_string()))
+}
+
+/// Whether the dataset has the value as its own: set on it, or by default where no parent could
+/// decide it.
+fn own(prop: &str, want: &str, (value, source): &(String, String)) -> Result<bool, Error> {
+    let inherited = INHERITED.contains(&prop) || prop.contains(':');
+    let from_itself = source == "local" || (source == "default" && !inherited);
+    Ok(from_itself && canonical(prop, want)? == *value)
 }
 
 /// The dataset exists and has these properties. A dataset that is missing is created *with*
@@ -267,21 +291,21 @@ fn ensure_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Erro
     set_property(cx, ds, prop, want)
 }
 
-/// The property of a filesystem that is there has this value; `zfs set` runs only when it does
-/// not. Setting a mountpoint to the value it has still remounts, and fails on a dataset in use.
+/// The property of a filesystem that is there has this value as its own; `zfs set` runs only
+/// when it does not. Setting a mountpoint to the value it has still remounts, and fails on a
+/// dataset in use.
 fn set_property(cx: &Cx, ds: &str, prop: &str, want: &str) -> Result<(), Error> {
     property_value(prop, want)?;
-    let have = value(cx, ds, prop)?;
-    if canonical(prop, want)? == have {
+    if own(prop, want, &value(cx, ds, prop)?)? {
         return Ok(());
     }
     let assignment = format!("{prop}={want}");
     let what = format!("zfs set {assignment} {ds}");
     let finish = || {
         let now = value(cx, ds, prop)?;
-        match canonical(prop, want)? == now {
+        match own(prop, want, &now)? {
             true => Ok(()),
-            false => Err(Error::new(Code::Refused, format!("{prop} is {now}"))),
+            false => Err(Error::new(Code::Refused, format!("{prop} is {}, {}", now.0, now.1))),
         }
     };
     mutate(cx, &format!("{ds} {prop}"), &what, &["set", &assignment, ds], finish)
@@ -343,16 +367,8 @@ fn invalid(why: String) -> Error {
     Error::new(Code::InvalidArgument, why)
 }
 
-fn single_line(bytes: &[u8]) -> Result<String, &'static str> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "the answer is not UTF-8")?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty() || line.chars().any(char::is_control) {
-        return Err("the answer is not one line of text");
-    }
-    Ok(line.to_string())
-}
-
-/// `name\ttype\n`, as `zfs list -H -o name,type` gives one dataset.
+/// Two tab-separated fields on one line, as `zfs list -H -o name,type` gives one dataset and
+/// `zfs get -H -o value,source` one property.
 fn two_fields(bytes: &[u8]) -> Option<(&str, &str)> {
     let line = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
     let (first, second) = line.split_once('\t')?;

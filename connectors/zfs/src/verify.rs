@@ -11,7 +11,7 @@ pub fn steps(pool: &str) -> Verification {
     let c = format!("{pool}/verify-bogus");
     let elsewhere = "rhaitool-no-such-pool/x".to_string();
     fn get<'a>(prop: &'a str, ds: &'a str) -> Vec<&'a str> {
-        vec!["get", "-Hp", "-o", "value", prop, ds]
+        vec!["get", "-Hp", "-o", "value,source", prop, ds]
     }
     fn list(ds: &str) -> Vec<&str> {
         vec!["list", "-H", "-o", "name,type", ds]
@@ -41,6 +41,18 @@ pub fn steps(pool: &str) -> Verification {
         get("managed:volume", &a),
         vec!["create", &b],
         get("mountpoint", &b),
+        get("managed:volume", &b),
+        get("recordsize", &b),
+        get("readonly", &b),
+        vec!["set", "readonly=on", &a],
+        get("readonly", &b),
+        vec!["set", "readonly=on", &b],
+        get("readonly", &b),
+        vec!["set", "readonly=off", &a],
+        vec!["set", "readonly=off", &b],
+        get("quota", &b),
+        vec!["set", "quota=none", &b],
+        get("quota", &b),
         vec!["set", "mountpoint=/mnt/rhaitool-verify", &a],
         get("mountpoint", &a),
         get("mountpoint", &b),

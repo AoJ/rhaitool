@@ -38,6 +38,36 @@ fn run(script: &str, world_json: &str) -> Result<(), Error> {
     rt.compile(script).and_then(|script| rt.run(&script))
 }
 
+/// The world a run without faults ends in.
+fn end(script: &str, world_json: &str) -> World {
+    let models = [CONNECTOR.model.expect("zfs has a model")];
+    let mem = Rc::new(RefCell::new(MemBackend::new(world(world_json), &models, &[])));
+    let backend: Shared = mem.clone();
+    let rt = runtime(&[CONNECTOR], &backend);
+    rt.compile(script).and_then(|script| rt.run(&script)).expect("the run succeeds");
+    drop(rt);
+    mem.borrow().world.clone()
+}
+
+#[test]
+fn a_value_only_inherited_is_set_on_the_dataset_itself() {
+    let script = r#"
+        zfs::ensure_dataset("tank/a", #{ mountpoint: "/srv/a", readonly: "on", "managed:by": "me" });
+    "#;
+    let parent = r#""tank": { "mountpoint": "/srv", "readonly": "on", "managed:by": "me" }"#;
+    let fresh = end(script, &format!(r#"{{ "zfs": {{ {parent} }} }}"#));
+    let there = end(script, &format!(r#"{{ "zfs": {{ {parent}, "tank/a": {{}} }} }}"#));
+    assert_eq!(fresh, there);
+    let own = there.programs.get("zfs").and_then(|zfs| zfs.get("tank/a")).expect("tank/a");
+    assert_eq!(own["mountpoint"], "/srv/a", "{own}");
+    assert_eq!(own["readonly"], "on", "{own}");
+    assert_eq!(own["managed:by"], "me", "{own}");
+
+    let script = r#"zfs::ensure_property("tank/a", "quota", "none");"#;
+    let unchanged = r#"{ "zfs": { "tank": { "quota": "1G" }, "tank/a": {} } }"#;
+    assert_eq!(end(script, unchanged), world(unchanged), "a quota is not inherited");
+}
+
 #[test]
 fn the_vm_script_holds_under_every_generated_fault() {
     let worlds = [

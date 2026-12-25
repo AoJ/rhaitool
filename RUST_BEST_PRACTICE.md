@@ -176,7 +176,11 @@ Whether the promise and the titles say what the examples show is for review.
 3. **Arguments are validated before the first call.** A name or a value that the tool could read
    as an option, or that it would round or reinterpret, is refused.
 4. **`ensure_*` reads, compares, and mutates only on a difference.** The comparison is on the
-   tool's canonical form (`zfs get -p`: bytes), not on the text the script gave.
+   tool's canonical form (`zfs get -p`: bytes), not on the text the script gave. What is ensured
+   is the object's own state, not what it gets from elsewhere: a value only inherited from a
+   parent is set, so that the same script ends in the same state whether the object was there
+   before or not, and the parent no longer decides it. The promise says so, and says what else
+   the change reaches (datasets below that inherit it).
 5. **Nothing is made in passing.** No `-p`, no implicit parent, no default that nobody chose. A
    thing that is created is created with the properties it is meant to have.
 6. **The model answers only what it knows.** For any other command it answers nothing, and a

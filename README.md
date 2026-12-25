@@ -369,11 +369,17 @@ Measured with Rhai 1.27.0, on the connectors and the example in this repository:
   part of `hour >= 22 || hour < 6`. Yet `>= 22` and `< 6` stay untested until worlds at 22:00 and
   6:00 are added.
 - **A model agrees with the real tool in the steps compared.** The zfs model gives the same exit
-  code, stdout and stderr as a real zfs in a VM, in all 36 of 36 fixed steps, error replies
+  code, stdout and stderr as a real zfs in a VM, in all 48 of 48 fixed steps, error replies
   included. That is evidence for those steps, not for every state.
 - **The real tool found what the model could not.** zfs gives the same answer for a missing dataset
   and for a pool that is not imported. The connector now requires the parent to exist, and it
   stops at a read when the pool is gone.
+- **A model that does not model something hides a connector's mistake there.** `ensure_property`
+  compared the value a dataset has, inherited included, so the same script left a value inherited
+  on a dataset that was there and set it on one it created. The model knew how a mountpoint is
+  inherited, but not how readonly or a user property is, so for those the mistake did not show.
+  Nothing generic caught it: it was found by reading the code. The connector now ensures a
+  dataset's own value, and the model inherits as zfs does in the steps compared.
 - **The example has 899 runs over two worlds**, faults while recovering included, and takes under
   a second in a release build.
 
