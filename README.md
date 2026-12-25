@@ -177,7 +177,7 @@ Each check is evidence within its scope, not a proof:
 | a timed-out process is ended | its process group is killed; a descendant that left the group is the caller's to contain |
 | every failure is tested | each defined kind of failure on each call of a run without faults, and a second on each call the same function call makes after the first, up to a budget whose excess is shown; not three in a row, not a failure that persists |
 | success after a failed change rests on a read | a read with the same subject followed it in the same function call; a reported failure needs none; the connector names subjects, and the core does not know what they mean |
-| every run was answered | a call no model answers, in any run, is shown as such and fails the check, even when the connector reports another error over it |
+| every run was answered | a call no model answers is shown as such and fails the check, even when the connector reports another error over it; in a changed condition's runs, only when nothing else told the condition apart |
 | the changes shown are what the script changed | they are what the models hold; what no model holds, and what a tool derives from the state, such as an inherited value, is not shown |
 | a change succeeded | as the function says: the tool said so (acknowledged), or it was read back (observed) |
 | the model is right | it gave the real tool's answers in the steps compared, not in every state |
@@ -311,7 +311,7 @@ A run with a fault has to end in an error with the code a fault calls for, or in
 the same function call read back what the failed call was about, in the state wanted. It makes no
 change after a failed read and no call after an interruption. A call no model answers, in any of
 these runs, fails the check. The run after it has to end where the run without faults ended. A changed condition
-has to call, print, fail or leave something differently in some world. Every part of the script
+has to call, print, fail or leave something differently in some world, by calls a model answers. Every part of the script
 has to run in some world, and every function it calls has to have a promise.
 
 ## Errors

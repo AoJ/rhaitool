@@ -180,9 +180,9 @@ Whether the promise and the titles say what the examples show is for review.
 5. **Nothing is made in passing.** No `-p`, no implicit parent, no default that nobody chose. A
    thing that is created is created with the properties it is meant to have.
 6. **The model answers only what it knows.** For any other command it answers nothing, and a
-   check that meets that is a failed check: in any run, the faulted ones, the run after them, the
-   second run and a changed condition's included, and even when the connector reports another
-   error over it. A model gap is never taken for a tool's failure.
+   check that meets that is a failed check: in the run without faults, the second run, the
+   faulted ones and the run after them, even when the connector reports another error over it. A
+   changed condition told apart only by such a call counts as not told apart. A model gap is never taken for a tool's failure.
 7. **A function that answers something is `must_use`**, which the runtime derives from its return
    type: calling it for nothing does not compile.
 8. **A failure is reported as what it was.** `check` compares the code a script failed with
