@@ -88,6 +88,10 @@ Rules:
   time (`nix build .#manual`, `lib.buildScript`) and shown in the CI run's summary, so it cannot
   disagree with the code it describes.
 
+A check is generated where review does not do the job: for a mistake that recurs in code
+written often (scripts), or one a reader practically cannot see (combinations of faults on a
+recovery path). A question that is asked once per tool is the review's.
+
 Open, in the order they look worth it:
 
 - Random command sequences against the real tool in the VM, as the property tests already run
@@ -96,7 +100,11 @@ Open, in the order they look worth it:
 - More than two faults: three in a row, a fault that persists, faults across function calls.
   Two are generated, the second only on calls the same function call makes after the first.
 - Answers that are valid and wrong: a stale value, a success with no effect, a change that lands
-  later. Under discussion: which of them a model declares for its tool.
+  later. Not planned. Whether a tool gives them is knowledge of that tool, settled once in the
+  review of its connector, which the witness supports: the commands, each function's promise,
+  what its success rests on, and what it changed. Taken up again with the first connector to an
+  asynchronous tool (systemd, udev, an API), or when a review is shown to have missed a mistake
+  of this kind.
 - `proptest` for `name_and_arity` in the core.
 - `cargo-mutants` on `rhaitool-core`. It measures whether the tests above assert anything.
 - Example files for a function that needs more than three examples: `examples/<function>/*.rhai`
