@@ -219,6 +219,58 @@ breaks. As more code is written with AI, decisions of this kind matter more. The
 connector: its functions grow only as far as its model can follow them and be compared with the
 tool.
 
+## What gets added, and what does not
+
+A hard rule, for anyone who extends rhaitool, AI sessions first. The aim is not a machine that
+removes every mistake. The aim is an environment where mistakes are visible and not hidden inside
+an implementation. Review stays a load-bearing part of correctness, so every layer has to stay
+small enough to be read whole.
+
+A proposal for one more check usually sounds reasonable, and that is not enough. Before a check,
+a validation, a case or a model detail is added, the proposal answers four questions, in the
+issue or the commit message:
+
+1. **What real kind of mistake does it remove?** One that has happened, or a concrete way it
+   happens, not one that can be imagined.
+2. **Which existing layer already catches it?** Review, the generated checks, the comparison of a
+   model with the real tool, the integration tests in a VM, the environment, the deployment.
+3. **How much knowledge of a tool or a domain does it add**, to be kept up to date for good?
+4. **How many scripts does it help**, existing or clearly coming?
+
+If an existing layer catches it, or it helps no script, it is not added. It may be written down
+as an open question; it is not turned into a task.
+
+What follows from it:
+
+- **Incomplete models are tolerated; ambiguous contracts are not.** A model answers what its
+  connector asks, and need not know what it is never asked. A contract says exactly when a
+  function fails and when it goes on, and that is not traded for less code.
+- **A connector does not reimplement its tool.** It relies on the tool's interface as the tool
+  defines and validates it. It does not enumerate every value the tool can answer, and does not
+  guard against answers the tool does not give. A tool that changes is caught by the comparison
+  with the real tool, the VM tests and its changelog, not by defensive code written in advance.
+  Where an answer the connector does not know leads is still plain in the code. zfs's `source`
+  is compared with the two values that matter; any other value counts as not the dataset's own,
+  and the value is set.
+- **Size is a cost the reviewer pays.** A layer that cannot be read whole in one sitting has lost
+  what it was for. Growth is justified by the four questions, never by completeness.
+- **The other layers keep their jobs.** Integration tests, a controlled environment, an
+  authoritative configuration and a deployment that does not let an unfinished system back into
+  service exist. rhaitool does not take them over.
+
+| added | why |
+|---|---|
+| a failure cannot be ignored | a mistake of every bash script, removed for all of them at once, at little cost |
+| a deadline on every call | the same |
+| a read back counts only within the same function call | a few lines that close a hole in a rule that exists |
+| what each function changed, in the witness | review sees the effect, not only a function's name |
+
+| not added | why |
+|---|---|
+| every value a tool can answer, enumerated | the tool validates it; a change is for the VM tests and the changelog |
+| a model of what no connector calls (how zfs allocates space) | knowledge to keep up, used by nothing |
+| generated answers that are valid and wrong | a question asked once per tool, which the connector's review answers |
+
 ## The witness: seeing through the abstraction
 
 An abstraction usually costs visibility: the higher the API, the less a reader knows about what
