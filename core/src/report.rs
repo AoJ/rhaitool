@@ -63,8 +63,12 @@ pub fn witness(script: &str, report: &Report) -> String {
             let by = mutant.killed_by.as_deref().unwrap_or(BROKEN);
             let _ = writeln!(
                 out,
-                "| {}:{} | `{}` | `{}` → `{to}` | {by} |",
-                mutant.site.line, mutant.site.column, mutant.line, mutant.from
+                "| {}:{} | {} | {} → {} | {by} |",
+                mutant.site.line,
+                mutant.site.column,
+                cell_code(&mutant.line),
+                cell_code(mutant.from),
+                cell_code(to)
             );
         }
     }
@@ -168,11 +172,11 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
     for (number, call) in world.calls.iter().enumerate() {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | `{}` | {} |",
+            "| {} | {} | {} | {} | {} |",
             number + 1,
             call.call.site.line,
             call.call.kind,
-            call.call,
+            cell_code(&call.call.to_string()),
             cells(call, &faults)
         );
     }
@@ -192,7 +196,8 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
         let _ = writeln!(out, "|---|---|---|{}", "---|".repeat(names.len()));
         for (after, call) in &recovering {
             let (kind, cells) = (call.call.kind, cells(call, &faults));
-            let _ = writeln!(out, "| {after} | {kind} | `{}` | {cells} |", call.call);
+            let call = cell_code(&call.call.to_string());
+            let _ = writeln!(out, "| {after} | {kind} | {call} | {cells} |");
         }
     }
     if world.unexplored > 0 {
@@ -210,7 +215,7 @@ fn changes_section(out: &mut String, steps: &[Step]) {
     let _ = writeln!(out, "| # | line | function | what | before | after |");
     let _ = writeln!(out, "|---|---|---|---|---|---|");
     let shown = |value: &Option<serde_json::Value>| {
-        value.as_ref().map_or(NOT_APPLICABLE.to_string(), |value| format!("`{value}`"))
+        value.as_ref().map_or(NOT_APPLICABLE.to_string(), |value| cell_code(&value.to_string()))
     };
     for (number, step) in steps.iter().enumerate() {
         let (number, line, function) = (number + 1, step.site.line, &step.function);
@@ -219,12 +224,17 @@ fn changes_section(out: &mut String, steps: &[Step]) {
         }
         for change in &step.changes {
             let (what, before, after) =
-                (change.path.join(" "), shown(&change.before), shown(&change.after));
+                (cell_code(&change.path.join(" ")), shown(&change.before), shown(&change.after));
             let _ =
-                writeln!(out, "| {number} | {line} | {function} | `{what}` | {before} | {after} |");
+                writeln!(out, "| {number} | {line} | {function} | {what} | {before} | {after} |");
         }
     }
     let _ = writeln!(out);
+}
+
+/// `text` as code in a Markdown table cell, where a `|` would end the cell.
+pub fn cell_code(text: &str) -> String {
+    format!("`{}`", text.replace('|', "\\|"))
 }
 
 /// The faults that apply to at least one of the calls, in the order of [`Fault::ALL`].

@@ -227,7 +227,8 @@ fn shown(example: &Example, preamble: &str, connectors: &[Connector]) -> Result<
     let mem = mem.borrow();
     let _ = writeln!(out, "| # | kind | call |\n|---|---|---|");
     for (number, entry) in mem.trace.iter().enumerate() {
-        let _ = writeln!(out, "| {} | {} | `{}` |", number + 1, entry.call.kind, entry.call);
+        let call = report::cell_code(&entry.call.to_string());
+        let _ = writeln!(out, "| {} | {} | {call} |", number + 1, entry.call.kind);
     }
     Ok(out)
 }

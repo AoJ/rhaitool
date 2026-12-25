@@ -226,9 +226,10 @@ Every run is held to the same rules:
 
 An abstraction usually costs visibility: the higher the API, the less a reader knows about what
 actually runs. The witness gives much of it back. For each world it lists the effects of the run
-without faults and of recovery, with their command lines; how a run ended under each fault on each
-of them; which world told each changed condition apart; and what each connector function changed,
-as the models hold it:
+without faults and of recovery, with their command lines (an argument that could be misread,
+such as one with a space or an empty one, is quoted and escaped); how a run ended under each
+fault on each of them; which world told each changed condition apart; and what each connector
+function changed, as the models hold it:
 
 | # | line | function | what | before | after |
 |---|---|---|---|---|---|
@@ -274,7 +275,7 @@ Each check is evidence within its scope, not a proof:
 | a connector function keeps its promise | its examples hold, and the checks pass in the worlds given |
 | a script has no I/O | no direct I/O; only the functions registered in its runtime |
 | every effect has a deadline | every effect declares one; a file read does not enforce it yet |
-| a timed-out process is ended | its process group is sent SIGKILL and the child is waited for, which does not bound the return time; a descendant that left the group is the environment's to contain |
+| a timed-out process is ended | its process group is sent SIGKILL, and the effect returns about a second later at most; a process still there then, in uninterruptible sleep, is left behind, as is a descendant that left the group: the environment's to contain |
 | an answer is read whole | an answer over 16 MiB is `invalid_answer`, not cut short |
 
 ## Extending rhaitool
@@ -439,14 +440,12 @@ Not done, or known to be weak:
   tests already run against the model, are not run against the real tool.
 - **The zfs connector creates and sets, nothing more.** It does not destroy or format. On a dataset
   that exists it sets the properties it is given, whoever created the dataset.
-- **A timeout does not bound the return time.** The backend sends SIGKILL to the process group and
-  waits for the child; a process that does not end on SIGKILL keeps rhaitool waiting.
+- **A process that does not end on SIGKILL is left behind**, unreaped, a second after its
+  deadline; the effect is a timeout either way.
 - **A timeout reaches the process group, not further.** A descendant that moved to another
   session survives; only a cgroup holds those. The same goes for commands left running when
   rhaitool itself is killed.
 - **A file read has no deadline.**
-- **A command line in the witness is its argv joined with spaces.** An argument with a space, a
-  quote or nothing in it is not shown unambiguously.
 - **Every failure exits 1.** The code is in the message on stderr, not in the exit status.
 - **Pipelines between processes** (`a | b` with pipefail semantics) have no primitive yet.
 - A wrong argument *type* is still found only when the function invocation is reached.

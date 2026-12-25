@@ -63,10 +63,23 @@ pub struct Call {
 impl fmt::Display for Call {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.op {
-            Op::Exec { argv } => write!(f, "{}", argv.join(" ")),
+            Op::Exec { argv } => {
+                let shown: Vec<String> = argv.iter().map(|arg| argument(arg)).collect();
+                f.write_str(&shown.join(" "))
+            }
             Op::ReadFile { path } => write!(f, "read {path}"),
             Op::Clock => f.write_str("clock"),
         }
+    }
+}
+
+/// An argument as a command line shows it: as it is where it cannot be mistaken for anything
+/// else, quoted and escaped otherwise.
+fn argument(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
+    match !arg.is_empty() && arg.chars().all(plain) {
+        true => arg.to_string(),
+        false => format!("{arg:?}"),
     }
 }
 

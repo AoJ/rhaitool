@@ -11,6 +11,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const POLL: Duration = Duration::from_millis(5);
 
+/// How long a killed command has to end before it is left behind. A process in uninterruptible
+/// sleep, such as a zfs command on a suspended pool, does not end on SIGKILL until the kernel lets
+/// it.
+const REAP: Duration = Duration::from_secs(1);
+
 /// The most of a command's stdout or stderr, or of a file, that is kept. A larger answer is
 /// `invalid_answer`: the part kept would be read as all of it.
 pub const ANSWER_LIMIT: usize = 16 << 20;
@@ -134,13 +139,16 @@ fn receive(collected: &Collected, until: Instant) -> Result<Vec<u8>, Failure> {
     }
 }
 
-/// Kills the command and everything still in its process group. A descendant that moved itself
-/// to another group or session is not reached; only a cgroup holds those.
+/// Kills the command and everything still in its process group, and reaps the command if it ends
+/// within [`REAP`]. A descendant that moved itself to another group or session is not reached;
+/// only a cgroup holds those.
 fn kill_group(child: &mut Child) {
     if let Some(group) = Pid::from_child(child).into() {
         // ESRCH is the only expected error: the group is already gone.
         let _ = kill_process_group(group, Signal::KILL);
     }
-    // Reaps the child; it was killed above, so this does not block.
-    let _ = child.wait();
+    let until = Instant::now() + REAP;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+        thread::sleep(POLL);
+    }
 }

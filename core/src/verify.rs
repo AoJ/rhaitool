@@ -23,7 +23,6 @@ pub fn compare(real: &mut dyn Backend, model: Model, verify: Verification) -> (S
         let number = number + 1;
         let argv: Vec<String> =
             std::iter::once(model.program.to_string()).chain(args.iter().cloned()).collect();
-        let command = argv.join(" ");
         let call = Call {
             connector: model.program,
             function: String::new(),
@@ -35,6 +34,7 @@ pub fn compare(real: &mut dyn Backend, model: Model, verify: Verification) -> (S
             deadline: DEADLINE,
             parses_output: true,
         };
+        let command = call.to_string();
         let real_answer = real.call(&call);
         let model_answer = (model.answer)(&mut state, args);
         let real_text = match &real_answer {
@@ -50,8 +50,11 @@ pub fn compare(real: &mut dyn Backend, model: Model, verify: Verification) -> (S
             (_, Ok(Some(model))) => (format!("exit {}", model.status), "DIFFERENT"),
         };
         // Writing to a String cannot fail.
-        let _ =
-            writeln!(table, "| {number} | `{command}` | {real_text} | {model_text} | {verdict} |");
+        let _ = writeln!(
+            table,
+            "| {number} | {} | {real_text} | {model_text} | {verdict} |",
+            crate::report::cell_code(&command)
+        );
         if verdict != "same" {
             wrong += 1;
             let real_shown = real_answer.as_ref().map_or_else(ToString::to_string, show);
