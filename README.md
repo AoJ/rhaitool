@@ -226,6 +226,13 @@ removes every mistake. The aim is an environment where mistakes are visible and 
 an implementation. Review stays a load-bearing part of correctness, so every layer has to stay
 small enough to be read whole.
 
+**Every new technical guarantee has to remove more complexity than it brings.** Complexity is
+counted over the whole: the scripts, the connectors, the framework and what a reviewer has to keep
+in mind. A deadline in the framework adds code in one place and removes a `timeout` from every
+script, so it pays. A guard against an answer the tool never gives adds code and removes nothing.
+A fix that adds complexity raises the chance of the next mistake with every later change, and
+fixes of that kind do not lower the number of mistakes.
+
 A proposal for one more check usually sounds reasonable, and that is not enough. Before a check,
 a validation, a case or a model detail is added, the proposal answers four questions, in the
 issue or the commit message:
@@ -239,6 +246,18 @@ issue or the commit message:
 
 If an existing layer catches it, or it helps no script, it is not added. It may be written down
 as an open question; it is not turned into a task.
+
+A review of rhaitool, by AI or not, gives each finding with:
+
+- **reachability:** under what concrete circumstances it happens;
+- **evidence:** documentation, source code, a reproduction, or a hypothesis marked as one;
+- **impact:** what actually happens when it does;
+- **existing coverage:** which layer already catches it;
+- **cost of the fix:** the code, its upkeep, and the responsibility it takes on.
+
+"Not worth fixing" is a full result of a review, not a failure of it. So is "a mistake that
+could happen once": the instance is fixed, and no guard is added for the kind. A fix in code
+comes with a test that fails without it; a finding nobody can reproduce stays a hypothesis.
 
 What follows from it:
 
