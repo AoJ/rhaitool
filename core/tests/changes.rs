@@ -32,6 +32,17 @@ fn a_new_entry_is_one_change_and_a_changed_value_another() {
 }
 
 #[test]
+fn a_null_is_not_an_absent_value() {
+    let before = world(r#"{ "service": { "enabled": null } }"#);
+    let after = world(r#"{ "service": {} }"#);
+    let changes = between(&before, &after);
+    let change = changes.first().expect("a change");
+    assert_eq!(change.path, ["service", "enabled"]);
+    assert_eq!(change.before, Some(Value::Null));
+    assert_eq!(change.after, None);
+}
+
+#[test]
 fn the_same_world_has_no_change() {
     let one = world(r#"{ "files": { "/a": "x" }, "zfs": { "tank": {} } }"#);
     assert!(between(&one, &one.clone()).is_empty());

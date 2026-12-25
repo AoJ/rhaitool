@@ -14,7 +14,7 @@ pub struct Step {
     pub changes: Vec<Change>,
 }
 
-/// A value that differs: `None` where there was none.
+/// A value that differs: `None` where there was none, which is not the same as a `null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// The keys leading to it, the program's or `files` first.
@@ -59,8 +59,7 @@ fn compare(
         }
         return;
     }
-    let absent = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
-    changes.push(Change { path: path.clone(), before: absent(before), after: absent(after) });
+    changes.push(Change { path: path.clone(), before: before.cloned(), after: after.cloned() });
 }
 
 /// The steps of a run: `starts` as [`crate::mem::MemBackend`] records them, and the world the run

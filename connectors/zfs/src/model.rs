@@ -101,7 +101,7 @@ fn value_of(datasets: &Datasets, ds: &str, prop: &str) -> Option<(String, String
         if let Some(from) = from {
             let value = match (prop, value.as_str()) {
                 ("mountpoint", path) if !matches!(path, "none" | "legacy") => {
-                    format!("{path}/{name}")
+                    format!("{}/{name}", path.trim_end_matches('/'))
                 }
                 _ => value,
             };
@@ -160,6 +160,17 @@ mod tests {
                 .chain([ds])
                 .collect()),
         ]
+    }
+
+    #[test]
+    fn a_mountpoint_below_the_root_has_one_slash() {
+        let mut datasets = Datasets::from([
+            ("tank".to_string(), [("mountpoint".to_string(), "/".to_string())].into()),
+            ("tank/b".to_string(), Default::default()),
+        ]);
+        let get = ["get", "-Hp", "-o", "value,source", "mountpoint", "tank/b"].map(str::to_string);
+        let out = model(&mut datasets, &get).expect("get");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/b\tinherited from tank\n");
     }
 
     proptest! {

@@ -7,6 +7,8 @@ use serde_json::json;
 pub fn steps(pool: &str) -> Verification {
     let a = format!("{pool}/verify");
     let b = format!("{a}/child");
+    let root = format!("{a}/root");
+    let below_root = format!("{root}/b");
     let orphan = format!("{pool}/verify-missing/child");
     let c = format!("{pool}/verify-bogus");
     let elsewhere = "rhaitool-no-such-pool/x".to_string();
@@ -57,6 +59,9 @@ pub fn steps(pool: &str) -> Verification {
         get("mountpoint", &a),
         get("mountpoint", &b),
         vec!["set", "mountpoint=/mnt/rhaitool-verify", &a],
+        vec!["create", "-o", "canmount=noauto", "-o", "mountpoint=/", &root],
+        vec!["create", "-o", "canmount=noauto", &below_root],
+        get("mountpoint", &below_root),
         vec!["set", "quota=bogus", &a],
         vec!["create", "-o", "quota=bogus", &c],
         list(&c),

@@ -238,8 +238,10 @@ more a reader, AI included, takes for granted. The table shows what it did in th
 | 4 | 10 | zfs::ensure_property | `zfs tank/volume/photos quota` | – | `"200G"` |
 | 5 | 8 | zfs::ensure_dataset | `zfs tank/volume/scratch mountpoint` | `"/old/scratch"` | `"/srv/scratch"` |
 
-The quota of `tank/volume/scratch` stays at 10G, because the configuration gives none. That is
-visible here and nowhere in the script.
+No row changes the quota of `tank/volume/scratch`: the configuration gives none, so the script
+leaves it as it was. The table says that it was not changed, which the script does not say at a
+glance; what the quota is, 10G here, comes from the world, not from the table, which lists only
+what changed.
 
 The witness is not committed. It is made from the code each time (`rhaitool check`,
 `nix build .#manual`, and every CI run's summary), so it cannot fall out of date.
@@ -369,7 +371,7 @@ Measured with Rhai 1.27.0, on the connectors and the example in this repository:
   part of `hour >= 22 || hour < 6`. Yet `>= 22` and `< 6` stay untested until worlds at 22:00 and
   6:00 are added.
 - **A model agrees with the real tool in the steps compared.** The zfs model gives the same exit
-  code, stdout and stderr as a real zfs in a VM, in all 48 of 48 fixed steps, error replies
+  code, stdout and stderr as a real zfs in a VM, in all 51 of 51 fixed steps, error replies
   included. That is evidence for those steps, not for every state.
 - **The real tool found what the model could not.** zfs gives the same answer for a missing dataset
   and for a pool that is not imported. The connector now requires the parent to exist, and it

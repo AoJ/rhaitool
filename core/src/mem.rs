@@ -60,8 +60,9 @@ pub struct MemBackend {
     pub trace: Vec<Entry>,
     /// Calls no model could answer. A check that leaves any is not a check.
     pub unsupported: Vec<String>,
-    /// The first call of each connector function invocation, with the world it met.
-    pub starts: Vec<(Call, World)>,
+    /// The first call of each connector function invocation, with the world it met; `None`
+    /// unless [`MemBackend::recording_changes`] asked for them.
+    pub starts: Option<Vec<(Call, World)>>,
     models: BTreeMap<&'static str, Model>,
     inject: Vec<(usize, Fault)>,
 }
@@ -71,8 +72,14 @@ impl MemBackend {
     pub fn new(world: World, models: &[Model], inject: &[(usize, Fault)]) -> Self {
         let models = models.iter().map(|model| (model.program, *model)).collect();
         let inject = inject.to_vec();
-        let (trace, unsupported, starts) = (Vec::new(), Vec::new(), Vec::new());
+        let (trace, unsupported, starts) = (Vec::new(), Vec::new(), None);
         Self { world, trace, unsupported, starts, models, inject }
+    }
+
+    /// Keeps the world each connector function invocation met, for what each one changed.
+    pub fn recording_changes(mut self) -> Self {
+        self.starts = Some(Vec::new());
+        self
     }
 
     fn model(&mut self, call: &Call) -> Result<Output, Failure> {
@@ -155,8 +162,8 @@ impl Backend for MemBackend {
         let fault = self.inject.iter().find(|(at, _)| *at == index).map(|(_, fault)| *fault);
         let can_be_partial = fault.is_none() && self.can_be_partial(call);
         let last = self.trace.last().map(|entry| entry.call.invocation);
-        if last != Some(call.invocation) {
-            self.starts.push((call.clone(), self.world.clone()));
+        if let (Some(starts), true) = (&mut self.starts, last != Some(call.invocation)) {
+            starts.push((call.clone(), self.world.clone()));
         }
         self.trace.push(Entry { call: call.clone(), fault, can_be_partial });
         let Some(fault) = fault else {

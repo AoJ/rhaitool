@@ -182,7 +182,7 @@ struct Checker<'a> {
 impl Checker<'_> {
     fn run(&mut self, world: &World, inject: &[(usize, Fault)]) -> Run {
         let source = self.source;
-        self.run_source(source, true, world, inject)
+        self.run_source(source, true, world, inject, false)
     }
 
     /// A mutant's runs count no coverage: a node only a mutant reaches is not tested.
@@ -192,9 +192,11 @@ impl Checker<'_> {
         covers: bool,
         world: &World,
         inject: &[(usize, Fault)],
+        changes: bool,
     ) -> Run {
         self.runs += 1;
-        let mem = Rc::new(RefCell::new(MemBackend::new(world.clone(), &self.models, inject)));
+        let mem = MemBackend::new(world.clone(), &self.models, inject);
+        let mem = Rc::new(RefCell::new(if changes { mem.recording_changes() } else { mem }));
         let shared: Shared = mem.clone();
         let mut rt = runtime(self.connectors, &shared);
         let printed: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -221,7 +223,7 @@ impl Checker<'_> {
             world: mem.world.clone(),
             trace: mem.trace.clone(),
             unsupported: mem.unsupported.clone(),
-            starts: mem.starts.clone(),
+            starts: mem.starts.clone().unwrap_or_default(),
             printed,
         }
     }
@@ -235,7 +237,7 @@ impl Checker<'_> {
     ) -> (Option<String>, Option<String>) {
         let mut unanswered = None;
         for (name, world, original) in originals {
-            let mutated = self.run_source(&mutant.source, false, world, &[]);
+            let mutated = self.run_source(&mutant.source, false, world, &[], false);
             if let Some(why) = mutated.unsupported.first() {
                 unanswered.get_or_insert_with(|| format!("{name}: {why}"));
                 continue;
@@ -261,7 +263,8 @@ impl Checker<'_> {
         if !report.base.is_empty() {
             return report;
         }
-        let clean = self.run(world, &[]);
+        let source = self.source;
+        let clean = self.run_source(source, true, world, &[], true);
         report.base.extend(clean.unsupported.iter().cloned());
         if let Err(why) = &clean.result {
             report.base.push(format!("the run without faults failed: {why}"));
