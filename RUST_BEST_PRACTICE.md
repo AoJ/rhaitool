@@ -80,6 +80,9 @@ where it runs.
 
 Rules:
 
+- **Tests hold contracts, not changes.** A test is written for a promise that has to stay true
+  (a property of `check`, what a connector refuses, a model against its tool), not for each fix.
+  What the witness, the changes or a review shows needs no test of its own.
 - **A check that cannot fail is not a check.** Every property `check` holds a script to has a test
   with a script or a connector that breaks it.
 - **A connector is not done until its model is verified.** `rhaitool verify` compares the model

@@ -256,8 +256,12 @@ A review of rhaitool, by AI or not, gives each finding with:
 - **cost of the fix:** the code, its upkeep, and the responsibility it takes on.
 
 "Not worth fixing" is a full result of a review, not a failure of it. So is "a mistake that
-could happen once": the instance is fixed, and no guard is added for the kind. A fix in code
-comes with a test that fails without it; a finding nobody can reproduce stays a hypothesis.
+could happen once": the instance is fixed, and no guard is added for the kind. A fix does not
+have to come with a test. Tests hold contracts and keep them stable; they are never a record of
+changes. A mistake that the witness, the changes or a review shows, such as a wrong command line
+in a connector, a typo, a slip in logic or an unclear step, is fixed where it is, with no test of
+its own. A test written for every fix grows long, slow and costly to keep, and buys nothing the
+review did not already see.
 
 What follows from it:
 
