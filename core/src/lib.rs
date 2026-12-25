@@ -5,6 +5,7 @@
 //! backend that does lives in the `rhaitool` crate, and the connectors in `connectors/`. [`mem::MemBackend`] answers from a model of
 //! the world instead, which is what lets [`check`] replay a script under every generated failure.
 
+pub mod changes;
 pub mod check;
 pub mod connector;
 pub mod effect;

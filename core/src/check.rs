@@ -2,6 +2,7 @@
 //! of its calls can meet, and a second one on each call made while recovering from the first, and
 //! hold every replay to the same few properties.
 
+use crate::changes::{self, Step};
 use crate::connector::{Connector, Model, runtime};
 use crate::effect::{Call, Fault, Kind, Shared, Site};
 use crate::error::{Code, Error};
@@ -50,6 +51,8 @@ pub struct MutantReport {
     pub line: String,
     /// `None`: no world's run without faults differs from the script's.
     pub killed_by: Option<String>,
+    /// A call no model answered in the changed script's runs, where it differed only so.
+    pub unanswered: Option<String>,
 }
 
 #[derive(Debug)]
@@ -58,6 +61,8 @@ pub struct WorldReport {
     /// What is wrong with the runs without faults. Faults are generated only when this is empty.
     pub base: Vec<String>,
     pub calls: Vec<CallReport>,
+    /// What each connector function changed in the run without faults.
+    pub changes: Vec<Step>,
     /// Runs with a fault on a recovery call that the budget left out.
     pub unexplored: usize,
 }
@@ -76,6 +81,9 @@ pub struct Outcome {
     pub code: Option<Code>,
     /// What the run, or the run after it, got wrong.
     pub problems: Vec<String>,
+    /// Calls no model answered, in the faulted run or the run after it: what the run would have
+    /// shown is not known.
+    pub unanswered: Vec<String>,
     /// The calls made after the fault by the same connector function, while it found out how
     /// the faulted call ended, each under each fault that applies to it. Only for a first fault.
     pub recovery: Vec<CallReport>,
@@ -87,6 +95,8 @@ impl CallReport {
         for (fault, outcome) in &self.faults {
             let at = format!("{at} `{}`, {}", self.call, fault.name());
             all.extend(outcome.problems.iter().map(|problem| format!("{at}: {problem}")));
+            let unanswered = outcome.unanswered.iter();
+            all.extend(unanswered.map(|why| format!("{at}: the model does not answer: {why}")));
             for recovery in &outcome.recovery {
                 recovery.problems(&format!("{at}, then"), all);
             }
@@ -123,8 +133,12 @@ impl Report {
         for mutant in self.mutants.iter().filter(|mutant| mutant.killed_by.is_none()) {
             let (site, from, to) = (mutant.site, mutant.from, mutant.to);
             let to = if to.is_empty() { "nothing".to_string() } else { format!("`{to}`") };
+            let told = match &mutant.unanswered {
+                None => "gives the same runs in every world".to_string(),
+                Some(why) => format!("differs only where the model does not answer: {why}"),
+            };
             all.push(format!(
-                "{}:{}: `{from}` changed to {to} gives the same runs in every world: `{}`",
+                "{}:{}: `{from}` changed to {to} {told}: `{}`",
                 site.line, site.column, mutant.line
             ));
         }
@@ -141,6 +155,7 @@ struct Run {
     world: World,
     trace: Vec<Entry>,
     unsupported: Vec<String>,
+    starts: Vec<(Call, World)>,
     printed: Vec<String>,
 }
 
@@ -206,19 +221,30 @@ impl Checker<'_> {
             world: mem.world.clone(),
             trace: mem.trace.clone(),
             unsupported: mem.unsupported.clone(),
+            starts: mem.starts.clone(),
             printed,
         }
     }
 
-    /// The first world whose run without faults tells the mutant apart, if any does.
-    fn kill(&mut self, mutant: &Mutant, originals: &[(&str, &World, Run)]) -> Option<String> {
+    /// The first world whose run without faults tells the mutant apart, if any does; else the
+    /// first call no model answered in the mutant's runs, if any.
+    fn kill(
+        &mut self,
+        mutant: &Mutant,
+        originals: &[(&str, &World, Run)],
+    ) -> (Option<String>, Option<String>) {
+        let mut unanswered = None;
         for (name, world, original) in originals {
             let mutated = self.run_source(&mutant.source, false, world, &[]);
+            if let Some(why) = mutated.unsupported.first() {
+                unanswered.get_or_insert_with(|| format!("{name}: {why}"));
+                continue;
+            }
             if original.observed() != mutated.observed() {
-                return Some((*name).to_string());
+                return (Some((*name).to_string()), None);
             }
         }
-        None
+        (None, unanswered)
     }
 
     fn world(&mut self, name: &str, world: &World) -> WorldReport {
@@ -226,6 +252,7 @@ impl Checker<'_> {
             name: name.to_string(),
             base: Vec::new(),
             calls: Vec::new(),
+            changes: Vec::new(),
             unexplored: 0,
         };
         let owned = |program: &&String| self.models.iter().any(|m| m.program == program.as_str());
@@ -243,7 +270,9 @@ impl Checker<'_> {
             return report;
         }
 
+        report.changes = changes::steps(&clean.starts, &clean.world);
         let again = self.run(&clean.world, &[]);
+        report.base.extend(again.unsupported.iter().map(|why| format!("a second run: {why}")));
         report.base.extend(not_converged(&again, &clean.world));
         self.observe(name, &clean);
 
@@ -274,7 +303,7 @@ impl Checker<'_> {
             let faulted = self.run(world, &at);
             let recovered = self.run(&faulted.world, &[]);
             let mut outcome = judge(&injected, &faulted, &recovered, clean);
-            if earlier.is_empty() && outcome.problems.is_empty() {
+            if earlier.is_empty() && outcome.problems.is_empty() && outcome.unanswered.is_empty() {
                 outcome.recovery = self.recovery(world, clean, &injected, &faulted, budget);
             }
             faults.push((fault, outcome));
@@ -355,7 +384,10 @@ fn applicable(entry: &Entry) -> impl Iterator<Item = Fault> + '_ {
 fn judge(injected: &[Injected], faulted: &Run, recovered: &Run, clean: &Run) -> Outcome {
     let code = faulted.result.as_ref().err().map(|error| error.code);
     let mut problems = Vec::new();
-    let outcome = |problems| Outcome { code, problems, recovery: Vec::new() };
+    let next = recovered.unsupported.iter().map(|why| format!("the next run: {why}"));
+    let unanswered: Vec<String> = faulted.unsupported.iter().cloned().chain(next).collect();
+    let outcome =
+        |problems| Outcome { code, problems, unanswered: unanswered.clone(), recovery: Vec::new() };
     for Injected { index, call, .. } in injected {
         if faulted.trace.get(*index).map(|entry| &entry.call) != Some(call) {
             return outcome(vec!["the run is not deterministic".into()]);
@@ -363,7 +395,7 @@ fn judge(injected: &[Injected], faulted: &Run, recovered: &Run, clean: &Run) -> 
     }
     let after = |index: usize| faulted.trace.iter().skip(index + 1);
     let unread = injected.iter().find(|Injected { index, call, .. }| {
-        !after(*index).any(|entry| {
+        !after(*index).take_while(|entry| entry.call.invocation == call.invocation).any(|entry| {
             entry.call.kind == Kind::Read
                 && entry.call.connector == call.connector
                 && entry.call.subject == call.subject
@@ -452,8 +484,8 @@ pub fn check(
         sound.iter().map(|(name, world)| (*name, *world, checker.run(world, &[]))).collect();
     let mut changed = Vec::new();
     for mutant in mutants(&script.ast, source) {
-        let killed_by = checker.kill(&mutant, &originals);
-        changed.push((mutant, killed_by));
+        let (killed_by, unanswered) = checker.kill(&mutant, &originals);
+        changed.push((mutant, killed_by, unanswered));
     }
 
     let hits = checker.hits.borrow();
@@ -479,12 +511,13 @@ pub fn check(
         unobserved: checker.unobserved.clone(),
         mutants: changed
             .into_iter()
-            .map(|(Mutant { site, from, to, .. }, killed_by)| MutantReport {
+            .map(|(Mutant { site, from, to, .. }, killed_by, unanswered)| MutantReport {
                 site,
                 from,
                 to,
                 line: line_of(&site),
                 killed_by,
+                unanswered,
             })
             .collect(),
     })

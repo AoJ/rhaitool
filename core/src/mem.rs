@@ -60,6 +60,8 @@ pub struct MemBackend {
     pub trace: Vec<Entry>,
     /// Calls no model could answer. A check that leaves any is not a check.
     pub unsupported: Vec<String>,
+    /// The first call of each connector function invocation, with the world it met.
+    pub starts: Vec<(Call, World)>,
     models: BTreeMap<&'static str, Model>,
     inject: Vec<(usize, Fault)>,
 }
@@ -69,7 +71,8 @@ impl MemBackend {
     pub fn new(world: World, models: &[Model], inject: &[(usize, Fault)]) -> Self {
         let models = models.iter().map(|model| (model.program, *model)).collect();
         let inject = inject.to_vec();
-        Self { world, trace: Vec::new(), unsupported: Vec::new(), models, inject }
+        let (trace, unsupported, starts) = (Vec::new(), Vec::new(), Vec::new());
+        Self { world, trace, unsupported, starts, models, inject }
     }
 
     fn model(&mut self, call: &Call) -> Result<Output, Failure> {
@@ -151,6 +154,10 @@ impl Backend for MemBackend {
         let index = self.trace.len();
         let fault = self.inject.iter().find(|(at, _)| *at == index).map(|(_, fault)| *fault);
         let can_be_partial = fault.is_none() && self.can_be_partial(call);
+        let last = self.trace.last().map(|entry| entry.call.invocation);
+        if last != Some(call.invocation) {
+            self.starts.push((call.clone(), self.world.clone()));
+        }
         self.trace.push(Entry { call: call.clone(), fault, can_be_partial });
         let Some(fault) = fault else {
             return self.model(call);

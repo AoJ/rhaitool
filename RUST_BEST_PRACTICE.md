@@ -180,7 +180,9 @@ Whether the promise and the titles say what the examples show is for review.
 5. **Nothing is made in passing.** No `-p`, no implicit parent, no default that nobody chose. A
    thing that is created is created with the properties it is meant to have.
 6. **The model answers only what it knows.** For any other command it answers nothing, and a
-   check that meets that is a failed check.
+   check that meets that is a failed check: in any run, the faulted ones, the run after them, the
+   second run and a changed condition's included, and even when the connector reports another
+   error over it. A model gap is never taken for a tool's failure.
 7. **A function that answers something is `must_use`**, which the runtime derives from its return
    type: calling it for nothing does not compile.
 8. **A failure is reported as what it was.** `check` compares the code a script failed with
@@ -191,8 +193,9 @@ Whether the promise and the titles say what the examples show is for review.
    not tell the cases apart. `rhaitool verify` pins that text.
 10. **A change that did not succeed is read back.** A failed or timed-out mutating call may have
     taken effect in whole or in part. The connector reads what it left and finishes the work or
-    fails with the call's own code. Only a read of the failed call's subject counts as reading
-    back. An interrupted call is not followed by any other.
+    fails with the call's own code. Only a read of the failed call's subject, in the same function
+    call, counts as reading back; a read the script makes later does not. Reporting the failure
+    needs no read back. An interrupted call is not followed by any other.
 11. **Success says what it rests on.** A function that changes something says in its doc comment
     `Success is acknowledged` (the tool said the change was made, and that is taken at its word)
     or `Success is observed` (the change is read back in the same call, which `check` holds it
@@ -203,6 +206,10 @@ Whether the promise and the titles say what the examples show is for review.
     model does not answer for is refused before any call. zfs handles only the properties its
     model answers for, and a volume is not taken for the filesystem asked about. What the
     connector handles grows with its model and its verify steps, not ahead of them.
+13. **A connector never takes a script's decision.** Whether something may be destroyed, taken
+    over or overwritten, and which thing, is an argument the script names. Never a default,
+    never a `-f` inside the connector. The connector answers what the tool's answers mean; the
+    script answers what to do about it. The README's table of who answers what is the reference.
 
 ## 9. Left out of the playbook
 
@@ -223,7 +230,8 @@ Whether the promise and the titles say what the examples show is for review.
 [ ] a new property of check has a test that breaks it
 [ ] a new or changed connector function: validated arguments, declared calls and subjects, a
     code for every failure, read-back after a failed change, what its success rests on, nothing
-    handled that the model does not answer, the model changed with it, verify steps added, VM
+    handled that the model does not answer, no decision of the script's taken for it, the model
+    changed with it, verify steps added, VM
     test green, its doc comment: promise and an example for each outcome
 [ ] a new connector: the directory as in section 8, listed in cli/src/lib.rs
 [ ] the pages and witnesses in the CI summary read as intended

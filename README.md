@@ -11,7 +11,8 @@ goals below, not by adding features.
 
 It does not make scripts correct, and a passing check does not mean a script has no bugs. It
 removes kinds of low-level mistakes that keep coming back, and it puts the knowledge of each tool
-in one place. The aim is not one more layer of verification on top of a script. The aim is to
+in one place. It keeps down how much technical knowledge the author of a script has to apply
+correctly all at once, and it makes the author's own decisions as visible as it can. The aim is not one more layer of verification on top of a script. The aim is to
 split the correctness of a script into parts that can be got right independently, each by someone
 who does not have to understand the others:
 
@@ -21,6 +22,10 @@ who does not have to understand the others:
 | connector | one tool: what its answers mean, its states, its failures, recovery | the scripts that use it and what they are for |
 | script | the application's logic and the contracts of the connectors it calls | command lines, parsing, exit codes, recovery |
 | caller | the environment it runs in: permissions, isolation | how a connector is implemented |
+
+What this buys most is reuse. A connector is reviewed once and every script that calls it stands
+on that review, and the framework's checks hold for every script and every connector. A review
+holds for the revision it read: a changed connector or model is a new review.
 
 ```mermaid
 flowchart TB
@@ -55,6 +60,38 @@ Trust does not go away; it moves, and it costs more the lower it sits:
 | written by AI | routinely | under review | under close review |
 | knows | what the application wants | one tool | general mechanisms |
 | a mistake reaches | that script | every script that uses it | everything |
+
+### Who answers what: an example
+
+A script formats ZFS while a server is installed or reinstalled, and takes over the datasets it
+finds. Destroying data is part of its job, and it runs with the permission to do it. Each question
+it raises has one owner:
+
+| question | who answers it |
+|---|---|
+| May I take over a dataset that is already there? | script |
+| Which dataset do I change? | script |
+| What quota does it get? | script |
+| May I overwrite a filesystem I do not know? | script |
+| Which disk may I format? | script |
+| Does this output really mean a filesystem I do not know? | connector |
+| Is this device really that disk? | connector |
+| How is a quota compared? | connector |
+| How do I know an operation succeeded? | connector |
+| What do I do after a command whose outcome is not clear? | connector |
+| Does the model answer as the tool does? | connector, compared by the framework |
+| Was the deadline kept? | framework |
+| Could the script have ignored an error by mistake? | framework |
+| Was the connector tested under failure? | framework |
+| May the process reach this device at all? | environment |
+| May the machine go back into production? | deployment |
+| Is what the script means to do the right thing? | its review; nothing here checks it |
+
+Each question a script answers has a counterpart a connector answers. That is why a connector
+never takes a script's decision: what may be destroyed, taken over or overwritten is an argument
+the script names, never a default or a flag inside the connector. Otherwise the decision would be
+neither visible in the script nor the connector's to make. The environment and the deployment are
+outside rhaitool, the caller's.
 
 The script is not trusted to keep the technical rules, and the checks hold it to them. It is not
 a security sandbox against an attacker. Whether a script does what its application wants is the
@@ -114,8 +151,10 @@ for all possible scenarios, the code often simply assumes that the commands have
 - **Fail closed.** Nothing is changed after a read fails, and a failure is reported as what it
   was: a timeout is a timeout.
 - **Read back after a failed change.** A change that failed or timed out may have happened anyway.
-  The connector reads the same thing again before it reports, and success after a failure counts
-  only then.
+  Success after a failure counts only when the same function call read again what the failed
+  call was about. Reporting the failure needs no read back: the next run reads anyway.
+- **A connector never takes a script's decision.** What may be destroyed, taken over or
+  overwritten is an argument in the script.
 - **Success says what it rests on.** A function that changes something says whether its success
   is the tool's word or a read of the result, and one that says it reads is held to it.
 - **Every condition tested.** Each condition in a script is changed in turn, and some test world
@@ -137,7 +176,9 @@ Each check is evidence within its scope, not a proof:
 | an answer is read whole | an answer over 16 MiB is `invalid_answer`, not cut short |
 | a timed-out process is ended | its process group is killed; a descendant that left the group is the caller's to contain |
 | every failure is tested | each defined kind of failure on each call of a run without faults, and a second on each call the same function call makes after the first, up to a budget whose excess is shown; not three in a row, not a failure that persists |
-| a failed change was read back | a read with the same subject followed it; the connector names subjects, and the core does not know what they mean |
+| success after a failed change rests on a read | a read with the same subject followed it in the same function call; a reported failure needs none; the connector names subjects, and the core does not know what they mean |
+| every run was answered | a call no model answers, in any run, is shown as such and fails the check, even when the connector reports another error over it |
+| the changes shown are what the script changed | they are what the models hold; what no model holds, and what a tool derives from the state, such as an inherited value, is not shown |
 | a change succeeded | as the function says: the tool said so (acknowledged), or it was read back (observed) |
 | the model is right | it gave the real tool's answers in the steps compared, not in every state |
 | every condition is tested | some test world tells each changed operator apart; that shows the worlds are discriminating, not that the behaviour is the wanted one |
@@ -185,6 +226,20 @@ actually runs. A script here calls `ensure_dataset`, not a command. Its witness 
 every world and every run, the exact command lines the script issued. It also shows how each run
 ended under each fault and which condition each test world tells apart. A review reads the
 abstraction and the commands side by side.
+
+It also shows what each connector function changed, as the models hold it: the state before and
+after each call, compared, in the run without faults. A well-named function invites trust in more
+than it does. `ensure_dataset` reads as if it handled every case, and the better the name, the
+more a reader, AI included, takes for granted. The table shows what it did in this world:
+
+| # | line | function | what | before | after |
+|---|---|---|---|---|---|
+| 3 | 8 | zfs::ensure_dataset | `zfs tank/volume/photos` | – | `{"mountpoint":"/srv/photos"}` |
+| 4 | 10 | zfs::ensure_property | `zfs tank/volume/photos quota` | – | `"200G"` |
+| 5 | 8 | zfs::ensure_dataset | `zfs tank/volume/scratch mountpoint` | `"/old/scratch"` | `"/srv/scratch"` |
+
+The quota of `tank/volume/scratch` stays at 10G, because the configuration gives none. That is
+visible here and nowhere in the script.
 
 The witness is not committed. It is made from the code each time (`rhaitool check`,
 `nix build .#manual`, and every CI run's summary), so it cannot fall out of date.
@@ -253,8 +308,9 @@ output, a timeout, an unexpected exit status, a failure, or an interruption. Or 
 then fails or times out, or runs in part and fails, where the tool's model knows how.
 
 A run with a fault has to end in an error with the code a fault calls for, or in success after
-reading back what the failed call was about, in the state wanted. It makes no change after a failed read and no call after an
-interruption. The run after it has to end where the run without faults ended. A changed condition
+the same function call read back what the failed call was about, in the state wanted. It makes no
+change after a failed read and no call after an interruption. A call no model answers, in any of
+these runs, fails the check. The run after it has to end where the run without faults ended. A changed condition
 has to call, print, fail or leave something differently in some world. Every part of the script
 has to run in some world, and every function it calls has to have a promise.
 

@@ -1,6 +1,7 @@
 //! The witness of a check as Markdown: what the script calls, what each run was put through, and
 //! how each ended.
 
+use crate::changes::Step;
 use crate::check::{CallReport, Outcome, Report, WorldReport};
 use crate::effect::{Fault, Kind};
 use std::collections::BTreeMap;
@@ -9,6 +10,7 @@ use std::fmt::Write;
 const BROKEN: &str = "**BROKEN**";
 const NOT_APPLICABLE: &str = "–";
 const RECOVERED: &str = "recovered";
+const UNANSWERED: &str = "**UNANSWERED**";
 
 pub fn witness(script: &str, report: &Report) -> String {
     let mut out = String::new();
@@ -100,7 +102,9 @@ pub fn legend() -> String {
          and the next run without faults succeeded and ended in the same state as a run that \
          never saw the fault. `{RECOVERED}`: the script succeeded in spite of the fault, after \
          reading again what the call left behind, in the state a run without the fault ends in. \
-         `{BROKEN}`: one of these did not hold, see Violations. A run that failed or recovered \
+         `{BROKEN}`: one of these did not hold, see Violations. `{UNANSWERED}`: the run, or the \
+         run after it, made a call no model answers, so how it would have ended is not known, \
+         see Violations. A run that failed or recovered \
          as it should is run again for each call the connector function made after the fault, \
          with a second fault on that call: those are the faults while recovering, held to the \
          same rules, where either fault's code is the right one. `{NOT_APPLICABLE}`: the fault \
@@ -112,7 +116,12 @@ pub fn legend() -> String {
          Conditions changed: each comparison, `&&`, `||`, `!` and boolean constant of the script \
          is changed in turn, and the changed script is run without faults in every world. The \
          world named is the first in which it called, printed, failed or left something \
-         differently. `{BROKEN}`: no world did, so nothing tests that condition."
+         differently. `{BROKEN}`: no world did, so nothing tests that condition, or it differed \
+         only by a call no model answers.\n\n\
+         What each connector function changed: the state the models hold, compared before and \
+         after each connector function the script called, in the run without faults. A change \
+         to something no model holds is not shown, and neither is what a tool derives from the \
+         state it holds, such as a value a child inherits."
     );
     out
 }
@@ -131,6 +140,9 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
     let _ = writeln!(out, "\n## {}\n", world.name);
     out.push_str(preamble);
     if !world.base.is_empty() {
+        if !world.changes.is_empty() {
+            changes_section(out, &world.changes);
+        }
         let _ = writeln!(out, "No faults were generated:\n");
         for problem in &world.base {
             let _ = writeln!(out, "- {problem}");
@@ -138,6 +150,7 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
         return;
     }
     let _ = writeln!(out, "The run without faults succeeded, and a second run changed nothing.\n");
+    changes_section(out, &world.changes);
 
     let mut by_connector: BTreeMap<(&str, Kind), usize> = BTreeMap::new();
     for call in &world.calls {
@@ -192,6 +205,28 @@ fn world_section(out: &mut String, world: &WorldReport, preamble: &str) {
     }
 }
 
+fn changes_section(out: &mut String, steps: &[Step]) {
+    let _ = writeln!(out, "What each connector function changed, as the models hold it:\n");
+    let _ = writeln!(out, "| # | line | function | what | before | after |");
+    let _ = writeln!(out, "|---|---|---|---|---|---|");
+    let shown = |value: &Option<serde_json::Value>| {
+        value.as_ref().map_or(NOT_APPLICABLE.to_string(), |value| format!("`{value}`"))
+    };
+    for (number, step) in steps.iter().enumerate() {
+        let (number, line, function) = (number + 1, step.site.line, &step.function);
+        if step.changes.is_empty() {
+            let _ = writeln!(out, "| {number} | {line} | {function} | nothing | | |");
+        }
+        for change in &step.changes {
+            let (what, before, after) =
+                (change.path.join(" "), shown(&change.before), shown(&change.after));
+            let _ =
+                writeln!(out, "| {number} | {line} | {function} | `{what}` | {before} | {after} |");
+        }
+    }
+    let _ = writeln!(out);
+}
+
 /// The faults that apply to at least one of the calls, in the order of [`Fault::ALL`].
 fn used<'a>(calls: impl Iterator<Item = &'a CallReport> + Clone) -> Vec<Fault> {
     let applied = |fault: &Fault| calls.clone().any(|c| c.faults.iter().any(|(f, _)| f == fault));
@@ -201,6 +236,7 @@ fn used<'a>(calls: impl Iterator<Item = &'a CallReport> + Clone) -> Vec<Fault> {
 fn cells(call: &CallReport, faults: &[Fault]) -> String {
     let cell = |fault: &Fault| match call.faults.iter().find(|(applied, _)| applied == fault) {
         None => NOT_APPLICABLE,
+        Some((_, Outcome { unanswered, .. })) if !unanswered.is_empty() => UNANSWERED,
         Some((_, Outcome { code: Some(code), problems, .. })) if problems.is_empty() => {
             code.as_str()
         }

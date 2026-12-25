@@ -146,6 +146,56 @@ fn register_honest(rt: &mut Runtime, stubborn: bool) {
     rt.engine.register_static_module("kv", module.into());
 }
 
+fn probe(cx: &Cx) -> Result<Output, Error> {
+    let argv = vec!["kv".to_string(), "probe".to_string()];
+    cx.call(Kind::Read, "kv", Op::Exec { argv }, Duration::from_secs(1), true)
+}
+
+/// `kv::put(#{…})` that sets what does not hold and takes any answer for success, `kv::get(k)` that reads one key, and
+/// `kv::probe()` that asks what no model answers. With `probing`, `put` asks it after a failed
+/// set and reports the failure.
+fn others(rt: &mut Runtime, probing: bool) {
+    let mut module = Module::new();
+    module.set_native_fn(
+        "put",
+        move |ctx: NativeCallContext, pairs: Map| -> Result<(), Box<EvalAltResult>> {
+            let cx = Cx::of(&ctx, "kv")?;
+            if lift(&ctx, holds(&cx, "kv", &pairs))? {
+                return Ok(());
+            }
+            let out = lift(&ctx, put(&cx, &pairs))?;
+            if !probing || out.status == 0 {
+                return Ok(());
+            }
+            let _answer_ignored_by_this_connector = probe(&cx);
+            lift(&ctx, Err(Error::new(Code::Refused, format!("kv: exit {}", out.status))))
+        },
+    );
+    module.set_native_fn(
+        "get",
+        |ctx: NativeCallContext, k: &str| -> Result<String, Box<EvalAltResult>> {
+            let cx = Cx::of(&ctx, "kv")?;
+            let argv = vec!["kv".to_string(), "get".to_string(), k.to_string()];
+            let out = cx.call(Kind::Read, "kv", Op::Exec { argv }, Duration::from_secs(1), true);
+            let out = lift(&ctx, out)?;
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        },
+    );
+    module.set_native_fn("probe", |ctx: NativeCallContext| -> Result<(), Box<EvalAltResult>> {
+        let cx = Cx::of(&ctx, "kv")?;
+        lift(&ctx, probe(&cx).map(drop))
+    });
+    rt.engine.register_static_module("kv", module.into());
+}
+
+fn careless_with_a_getter(rt: &mut Runtime) {
+    others(rt, false);
+}
+
+fn probing(rt: &mut Runtime) {
+    others(rt, true);
+}
+
 fn connector(register: fn(&mut Runtime)) -> Connector {
     Connector { name: "kv", register, model: Some(MODEL), verify: None }
 }
@@ -224,6 +274,56 @@ fn a_change_must_say_what_its_success_rests_on() {
         "{violations:#?}"
     );
     assert!(!violations.iter().any(|v| v.contains("does not say what its success")));
+}
+
+#[test]
+fn a_read_by_another_function_call_does_not_count_as_reading_back() {
+    let script = r#"kv::put(#{ a: "1" }); print(kv::get("a"));"#;
+    let violations = report(script, careless_with_a_getter).violations();
+    let unread = "without reading again what the failed call was about";
+    assert!(
+        violations.iter().any(|v| v.contains("applied, then failed") && v.contains(unread)),
+        "{violations:#?}"
+    );
+}
+
+#[test]
+fn a_call_no_model_answers_while_recovering_is_shown_as_such() {
+    let report = report(TWO, probing);
+    let violations = report.violations();
+    assert!(
+        violations.iter().any(|v| v.contains(
+            "`kv set a 1 b 2`, applied, then failed: the model does not answer: \
+             no model answers `kv probe`"
+        )),
+        "{violations:#?}"
+    );
+    let witness = rhaitool_core::report::witness("put.rhai", &report);
+    assert!(witness.contains("**UNANSWERED**"), "{witness}");
+}
+
+#[test]
+fn a_condition_told_apart_only_by_an_unanswered_call_is_not_tested() {
+    let script = r#"let x = 1; if x == 1 { kv::put(#{ a: "1" }); } else { kv::probe(); }"#;
+    let violations = report(script, careless_with_a_getter).violations();
+    assert!(
+        violations.iter().any(|v| v.contains(
+            "differs only where the model does not answer: empty: no model answers `kv probe`"
+        )),
+        "{violations:#?}"
+    );
+}
+
+#[test]
+fn the_changes_of_each_function_call_are_shown() {
+    let script = r#"kv::put(#{ a: "1" }); print(kv::get("a")); kv::put(#{ a: "2", b: "3" });"#;
+    let report = report(script, careless_with_a_getter);
+    let world = report.worlds.first().expect("a world");
+    let shown: Vec<(String, usize)> =
+        world.changes.iter().map(|step| (step.function.clone(), step.changes.len())).collect();
+    assert_eq!(shown, [("kv::put".into(), 1), ("kv::get".into(), 0), ("kv::put".into(), 2)]);
+    let witness = rhaitool_core::report::witness("put.rhai", &report);
+    assert!(witness.contains("| 3 | 1 | kv::put | `kv b` | – | `\"3\"` |"), "{witness}");
 }
 
 #[test]
